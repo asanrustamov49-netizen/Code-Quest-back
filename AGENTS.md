@@ -5,7 +5,7 @@ CodeQuest — игровая платформа для изучения прог
 
 Это **отдельный репозиторий backend**. Frontend (Next.js, Vercel) и mobile (Flutter) живут в своих репозиториях и общаются с API только по REST. Контракт для них — [docs/API.md](docs/API.md): любое изменение эндпоинта сначала фиксируется там.
 
-**Выполнено:** B0 (каркас), B1 (БД, миграции, seed, CORS), исправления по аудиту B1 (B1.1, B1.2), B2 (авторизация) и B2.1 (роль приложения `codequest_app` и RLS-политики, миграция 003; применено на Supabase), B3 (курсы и карта прогресса, миграция 004), B4 (уроки и задания без кода, миграция 005), B5 (прогресс, миграция 006), B6 (песочница для кода, миграция 007), B7 (XP, уровни, серия, достижения, миграция 008). Следующая задача — B8 (AI Mentor).
+**Выполнено:** B0 (каркас), B1 (БД, миграции, seed, CORS), исправления по аудиту B1 (B1.1, B1.2), B2 (авторизация) и B2.1 (роль приложения `codequest_app` и RLS-политики, миграция 003; применено на Supabase), B3 (курсы и карта прогресса, миграция 004), B4 (уроки и задания без кода, миграция 005), B5 (прогресс, миграция 006), B6 (песочница для кода, миграция 007), B7 (XP, уровни, серия, достижения, миграция 008), B8 (AI-наставник, миграция 009). Следующая задача — B9 (проекты и Code Arena).
 
 Полное техническое задание продукта — [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md).
 
@@ -35,9 +35,10 @@ CodeQuest — игровая платформа для изучения прог
 | @electric-sql/pglite + pglite-socket | 0.6 / 0.3 | PostgreSQL (WASM) для интеграционных тестов без установленного сервера |
 | jsonwebtoken | 9.0 | JWT HS256 (`plugins/jwt.ts`) |
 | bcryptjs | 3.0 | хеш паролей (`plugins/password.ts`) |
-| express-rate-limit | 8.7 | лимит на `/auth/register` + `/auth/login` (`middlewares/rateLimit.ts`) |
+| express-rate-limit | 8.7 | лимит на `/auth/register` + `/auth/login` и `/mentor/*` (`middlewares/rateLimit.ts`) |
+| @anthropic-ai/sdk | 1.16 | Claude API для AI-наставника (`plugins/ai.ts`) |
 
-**Запланировано (ещё не установлено):** Claude API SDK (B8), helmet (B10). Деплой — Render, БД — PostgreSQL на Supabase (только как хостинг БД).
+**Запланировано (ещё не установлено):** helmet (B10). Деплой — Render, БД — PostgreSQL на Supabase (только как хостинг БД).
 
 ## Структура
 
@@ -49,16 +50,16 @@ backend/
 │   ├── index.ts          env → пул БД → проверка БД → createApi → listen; SIGTERM/SIGINT
 │   ├── createApi.ts      createApi({ corsOrigins, db, auth, … }) — сборка приложения без listen (импортируют тесты)
 │   ├── config/           env.ts, zod.ts (русская локаль zod)
-│   ├── routes/           health.routes.ts, auth.routes.ts, courses.routes.ts, lessons.routes.ts, exercises.routes.ts, progress.routes.ts, stats.routes.ts (/stats, /achievements)
+│   ├── routes/           health.routes.ts, auth.routes.ts, courses.routes.ts, lessons.routes.ts, exercises.routes.ts, progress.routes.ts, stats.routes.ts (/stats, /achievements), mentor.routes.ts
 │   ├── middlewares/      cors.ts, errorHandler.ts, notFound.ts, validate.ts, auth.ts (requireAuth), rateLimit.ts
-│   ├── controllers/      health.controller.ts, auth.controller.ts, courses.controller.ts, lessons.controller.ts, exercises.controller.ts, progress.controller.ts, stats.controller.ts
-│   ├── schemas/          params.schema.ts (idParamsSchema), auth.schema.ts, courses.schema.ts, exercises.schema.ts, progress.schema.ts
-│   ├── types/            auth.ts, courses.ts, exercises.ts, progress.ts, gamification.ts, express.d.ts (req.user)
-│   ├── services/         auth.service.ts, courses.service.ts, lessons.service.ts, exercises.service.ts, progress.service.ts, gamification.service.ts, achievements.service.ts, checkers/ (проверка ответов без кода)
-│   ├── plugins/          db.ts, logger.ts, jwt.ts, password.ts, sandbox/ (index.ts — fork и очередь, runner.ts — дочерний процесс)  (ai.ts — B8)
+│   ├── controllers/      health.controller.ts, auth.controller.ts, courses.controller.ts, lessons.controller.ts, exercises.controller.ts, progress.controller.ts, stats.controller.ts, mentor.controller.ts
+│   ├── schemas/          params.schema.ts (idParamsSchema), auth.schema.ts, courses.schema.ts, exercises.schema.ts, progress.schema.ts, mentor.schema.ts
+│   ├── types/            auth.ts, courses.ts, exercises.ts, progress.ts, gamification.ts, mentor.ts, express.d.ts (req.user)
+│   ├── services/         auth.service.ts, courses.service.ts, lessons.service.ts, exercises.service.ts, progress.service.ts, gamification.service.ts, achievements.service.ts, mentor.service.ts + mentor.prompts.ts (промпты, заранее написанные подсказки), checkers/ (проверка ответов без кода)
+│   ├── plugins/          db.ts, logger.ts, jwt.ts, password.ts, sandbox/ (index.ts — fork и очередь, runner.ts — дочерний процесс), ai.ts (Claude API)
 │   └── utils/            AppError.ts
-├── migrations/           001_init.sql, 002_security_indexes.sql, 003_app_role_rls.sql, 004_courses_progress_read.sql, 005_submissions_insert.sql, 006_progress_write.sql, 007_submissions_result.sql, 008_gamification.sql — SQL-миграции node-pg-migrate
-├── seeds/                index.ts (CLI), seedDatabase.ts, demo-user.ts, course-js.ts, achievements.ts, projects.ts, types.ts
+├── migrations/           001_init.sql, 002_security_indexes.sql, 003_app_role_rls.sql, 004_courses_progress_read.sql, 005_submissions_insert.sql, 006_progress_write.sql, 007_submissions_result.sql, 008_gamification.sql, 009_hint_usage_insert.sql — SQL-миграции node-pg-migrate
+├── seeds/                index.ts (CLI), seedDatabase.ts, demo-user.ts, course-js.ts, hints.ts (подсказки без AI), achievements.ts, projects.ts, types.ts
 ├── scripts/              migrateDownGuard.ts — служебные CLI-проверки (не код API, в dist не попадают)
 ├── tests/                *.test.ts + helpers/ (testDatabase.ts, testApi.ts, runSeedCode.ts)
 ├── docs/                 PLAN.md, API.md
@@ -75,7 +76,7 @@ backend/
 | `controllers/` | разбор `req`, вызов сервиса, формирование ответа `{ data }`. Файл `<domain>.controller.ts`. Даже тривиальный обработчик (health) живёт здесь, а не в роуте | SQL, прямой доступ к `pg` |
 | `services/` | бизнес-логика и SQL-запросы домена через `Db`. Файл `<domain>.service.ts` | `req` / `res` |
 | `schemas/` | zod-схемы тела/параметров запросов. Файл `<domain>.schema.ts` | — |
-| `plugins/` | подключения к внешнему и инфраструктура: `db.ts` (пул PostgreSQL), `logger.ts` (собственный JSON-логгер, без pino), `jwt.ts`, `password.ts` (bcrypt), `sandbox/` (запуск кода пользователей); позже `ai.ts` | бизнес-логика |
+| `plugins/` | подключения к внешнему и инфраструктура: `db.ts` (пул PostgreSQL), `logger.ts` (собственный JSON-логгер, без pino), `jwt.ts`, `password.ts` (bcrypt), `sandbox/` (запуск кода пользователей), `ai.ts` (Claude API) | бизнес-логика |
 | `types/` | общие TS-типы (`AuthUser`, расширение `Express.Request`) | — |
 | `utils/` | **только** маленькие чистые сущности вне доменов. Сейчас там один `AppError` | всё остальное. Не сваливать сюда код! |
 
@@ -173,6 +174,15 @@ backend/
 - Достижения — `grantAchievements` (`achievements.service.ts`), счётчики по `criteria.type`; `projects_completed` — B9 (у роли нет доступа к `user_projects`).
 - Миграция 008: `xp_events` (SELECT/INSERT своих), `user_stats` UPDATE (`xp, level, streak_*, last_active_date, updated_at`) + `self_update`, `user_achievements` SELECT/INSERT, `hint_usage` SELECT (`user_id, exercise_id`).
 
+### B8 — AI-наставник
+- Контракт — docs/API.md, «AI Mentor». `plugins/ai.ts` — единственное место, где вызывается Claude API (`@anthropic-ai/sdk`, модель `MENTOR_MODEL` = `claude-haiku-5-5`). Клиент создаёт только `index.ts` при заданном `ANTHROPIC_API_KEY`; в `ApiConfig.ai` значения по умолчанию нет — без него режим без AI. Тесты передают поддельный `AiClient`; `tests/ai.test.ts` проверяет SDK с подменённым `fetch`, без сети.
+- **Демо не падает без AI:** любая ошибка Claude (сеть, таймаут 15 с, 4xx/5xx, отказ, обрыв, пустой ответ) → `/mentor/hint` отдаёт заранее написанную подсказку (`options.hints` задания, иначе общую по типу), `source: "fallback"`; `/mentor/explain` → `503 MENTOR_UNAVAILABLE`. В лог — `describeAiError` (тип и статус), не ключ и не промпт.
+- **Ответ задания в модель не попадает:** сервис не выбирает `answer` и скрытые тесты; промпт собирает `buildHintPrompt` из условия, вариантов, стартового кода, открытых тестов, кода и ошибки ученика. Данные ученика — в тегах; системный промпт велит не считать их инструкциями. Тест с маркером `SECRET_` проверяет промпт.
+- Запрос к Claude — **вне** транзакции (как песочница). `hint_usage` пишется до вызова AI: уровень следующей подсказки и снятие бонуса ×1,5 (B7) не зависят от того, ответил ли AI.
+- Подсказки без AI — `seeds/hints.ts` (по 3 на задание); новое задание в seed без подсказок не пройдёт `tests/seedContent.test.ts`. Подсказка не должна содержать ответ — это тоже проверяет тест.
+- Rate limit `/mentor/*` — 20/мин на пользователя (`createRateLimit(n, { key })`, ключ `user:<id>`), после `requireAuth`.
+- Миграция 009: `hint_usage` — `INSERT (user_id, exercise_id)` + `self_insert`.
+
 ### B1 — CORS
 - `middlewares/cors.ts` (пакет `cors`) подключён **первым** в `createApi`, поэтому CORS-заголовки есть и у ответов с ошибками.
 - Только точное совпадение с allowlist `CORS_ORIGINS`; `*` и `origin: true` запрещены; `credentials` выключены (авторизация — Bearer JWT, не cookies). Если когда-нибудь появятся cookies — отдельное решение с пересмотром политики.
@@ -187,8 +197,6 @@ backend/
 - Логи без паролей, токенов, ключей и строки подключения. В `errorHandler` логируется `req.path` без query-строки.
 - Авторизация (с B2): JWT в `Authorization: Bearer <token>` — одинаково для web и Flutter.
 
-Правила для будущих задач (ещё не реализованы, но обязательны, когда до них дойдёт):
-- Rate limit на `/mentor/*` (B8) — по образцу `middlewares/rateLimit.ts`.
 
 ## Тесты
 - Эндпоинты — через `startTestApi()` / `createApi(testApiConfig(db))` + `supertest`, без запуска сервера.

@@ -122,7 +122,13 @@ describe("seed на мигрированной базе", () => {
     expect(Array.isArray(code.rows[0]?.tests)).toBe(true);
     expect(code.rows[0]?.tests).toContainEqual({ name: "sumTo(5) = 15", call: "sumTo(5)", expected: 15 });
     expect(code.rows[0]?.answer).toHaveProperty("solution");
-    expect(choice.rows[0]?.options).toEqual({ choices: ["0", "1", "-1", "Зависит от массива"] });
+    expect(choice.rows[0]?.options).toEqual({
+      choices: ["0", "1", "-1", "Зависит от массива"],
+      hints: [expect.any(String), expect.any(String), expect.any(String)],
+    });
+    // B8: подсказки есть и у заданий без вариантов ответа
+    const code2 = await db.query<{ options: { hints?: unknown } }>("select options from exercises where slug = 'js-for-code'");
+    expect(code2.rows[0]?.options.hints).toHaveLength(3);
   });
 
   it("каждое code-задание имеет 3–5 тестов (проверка по данным в БД)", async () => {

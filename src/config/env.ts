@@ -60,6 +60,9 @@ const envSchema = z
       .string({ error: "обязательна (секрет для подписи JWT, от 32 символов)" })
       .min(32, { message: "слишком короткая: нужно от 32 символов" }),
     JWT_EXPIRES_IN: jwtExpiresInSchema.default("7d"),
+    // Ключ Claude API для AI Mentor (B8). Не задан или пустой — наставник работает без AI
+    // (заранее написанные подсказки). Значение в сообщения об ошибках не попадает.
+    ANTHROPIC_API_KEY: z.preprocess((value) => (typeof value === "string" && value.trim() === "" ? undefined : value), z.string().optional()),
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV === "production" && env.CORS_ORIGINS === undefined) {

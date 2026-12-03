@@ -2,6 +2,7 @@ import type { PoolClient } from "pg";
 import type { Db } from "../src/plugins/db";
 import { achievements } from "./achievements";
 import { javascriptCourse } from "./course-js";
+import { exerciseHints } from "./hints";
 import { projects } from "./projects";
 import type { AchievementSeed, CourseSeed, ExerciseSeed, ProjectSeed } from "./types";
 
@@ -95,7 +96,10 @@ async function upsertCourse(client: PoolClient, course: CourseSeed, summary: See
 
 async function upsertExercise(client: PoolClient, lessonId: number, exercise: ExerciseSeed, position: number) {
   const starterCode = "starterCode" in exercise ? exercise.starterCode : null;
-  const options = "options" in exercise ? exercise.options : null;
+  // options = варианты ответа (choice / concept) + заранее написанные подсказки AI-наставника (B8).
+  const hints = exerciseHints[exercise.slug];
+  const choices = "options" in exercise ? exercise.options : {};
+  const options = hints || "options" in exercise ? { ...choices, ...(hints ? { hints } : {}) } : null;
   const tests = "tests" in exercise ? exercise.tests : null;
 
   await client.query(

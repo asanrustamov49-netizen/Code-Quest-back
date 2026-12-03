@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { achievements } from "../seeds/achievements";
+import { exerciseHints } from "../seeds/hints";
 import { javascriptCourse } from "../seeds/course-js";
 import { projects } from "../seeds/projects";
 import type { ExerciseSeed } from "../seeds/types";
@@ -111,4 +112,32 @@ describe("достижения и проекты", () => {
       expect(runTestCases(project.starterCode, project.tests).some((r) => !r.passed)).toBe(true);
     },
   );
+});
+
+describe("подсказки AI-наставника без AI (B8)", () => {
+  it("у каждого задания три непустые подсказки; лишних ключей нет", () => {
+    expect(Object.keys(exerciseHints).sort()).toEqual(exercises.map((e) => e.slug).sort());
+    for (const exercise of exercises) {
+      const hints = exerciseHints[exercise.slug]!;
+      expect(hints, exercise.slug).toHaveLength(3);
+      for (const hint of hints) expect(hint.trim().length, exercise.slug).toBeGreaterThan(20);
+    }
+  });
+
+  it("подсказки не содержат готового ответа", () => {
+    for (const exercise of exercises) {
+      const text = exerciseHints[exercise.slug]!.join("\n");
+      if (exercise.type === "code" || exercise.type === "fix_bug") {
+        expect(text, exercise.slug).not.toContain(exercise.answer.solution);
+      } else if (exercise.type === "choice" || exercise.type === "concept") {
+        expect(text, exercise.slug).not.toContain(exercise.options.choices[exercise.answer.index]!);
+      } else if (exercise.type === "fill_blank") {
+        // Ответ пропуска не должен встречаться отдельным словом / оператором (например, «else», «push», «<»).
+        for (const value of exercise.answer.values) {
+          const escaped = value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          expect(text, `${exercise.slug}: ${value}`).not.toMatch(new RegExp(`(^|[^\\w<])${escaped}([^\\w=]|$)`));
+        }
+      }
+    }
+  });
 });

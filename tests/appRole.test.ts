@@ -144,9 +144,15 @@ describe("роль codequest_app", () => {
     }
     for (const p of ["UPDATE", "DELETE", "TRUNCATE"]) expect(await table("user_achievements", p), `user_achievements ${p}`).toBe(false);
 
-    for (const col of ["user_id", "exercise_id"]) expect(await column("hint_usage", col, "SELECT"), col).toBe(true);
-    for (const col of ["id", "created_at"]) expect(await column("hint_usage", col, "SELECT"), col).toBe(false);
-    for (const p of ["INSERT", "UPDATE", "DELETE"]) expect(await table("hint_usage", p), `hint_usage ${p}`).toBe(false);
+    for (const col of ["user_id", "exercise_id"]) {
+      expect(await column("hint_usage", col, "SELECT"), col).toBe(true);
+      expect(await column("hint_usage", col, "INSERT"), col).toBe(true); // миграция 009
+    }
+    for (const col of ["id", "created_at"]) {
+      expect(await column("hint_usage", col, "SELECT"), col).toBe(false);
+      expect(await column("hint_usage", col, "INSERT"), col).toBe(false);
+    }
+    for (const p of ["UPDATE", "DELETE"]) expect(await table("hint_usage", p), `hint_usage ${p}`).toBe(false);
   });
 
   it("к остальным таблицам и pgmigrations доступа нет", async () => {
@@ -281,6 +287,11 @@ describe("политики под ролью приложения (db.withUserCo
     );
     await db.query("insert into hint_usage (user_id, exercise_id) values ($1, 1)", [USER_B]);
     try {
+      // 009: свою подсказку записать можно, от имени другого — 42501
+      await db.withUserContext(USER_B, (client) => client.query("insert into hint_usage (user_id, exercise_id) values ($1, 1)", [USER_B]));
+      await expect(
+        db.withUserContext(USER_A, (client) => client.query("insert into hint_usage (user_id, exercise_id) values ($1, 1)", [USER_B])),
+      ).rejects.toMatchObject({ code: "42501" });
       const result = await db.withUserContext(USER_A, async (client) => {
         await startLesson(client, USER_A, 1);
         await client.query("insert into submissions (user_id, exercise_id, answer, status) values ($1, 1, '{}', 'passed')", [USER_A]);
@@ -376,9 +387,22 @@ describe("политики под ролью приложения (db.withUserCo
   });
 });
 
-describe("откат миграций 008–003", () => {
-  it("down 008: журнал XP удаляется, права на статистику, достижения и подсказки отзываются", async () => {
+describe("откат миграций 009–003", () => {
+  it("down 009: запись hint_usage убирается, чтение (008) остаётся", async () => {
     await migrate(testDb.url, "down", 1);
+    try {
+      const policies = await db.query<{ policyname: string }>("select policyname from pg_policies where tablename = 'hint_usage'");
+
+      expect(policies.rows).toEqual([{ policyname: "self_select" }]);
+      expect(await privilege(`has_column_privilege('${APP_DB_ROLE}', 'hint_usage', 'user_id', 'INSERT')`)).toBe(false);
+      expect(await privilege(`has_column_privilege('${APP_DB_ROLE}', 'hint_usage', 'user_id', 'SELECT')`)).toBe(true);
+    } finally {
+      await migrate(testDb.url, "up");
+    }
+  });
+
+  it("down 009 + 008: журнал XP удаляется, права на статистику, достижения и подсказки отзываются", async () => {
+    await migrate(testDb.url, "down", 2);
     try {
       const xpEvents = await db.query("select 1 from pg_class where relname = 'xp_events'");
       const policies = await db.query(
@@ -396,8 +420,8 @@ describe("откат миграций 008–003", () => {
     }
   });
 
-  it("down 008 + 007: запись result убирается, остальная запись попытки остаётся", async () => {
-    await migrate(testDb.url, "down", 2);
+  it("down 009–007: запись result убирается, остальная запись попытки остаётся", async () => {
+    await migrate(testDb.url, "down", 3);
     try {
       expect(await privilege(`has_column_privilege('${APP_DB_ROLE}', 'submissions', 'result', 'INSERT')`)).toBe(false);
       expect(await privilege(`has_column_privilege('${APP_DB_ROLE}', 'submissions', 'answer', 'INSERT')`)).toBe(true);
@@ -406,8 +430,8 @@ describe("откат миграций 008–003", () => {
     }
   });
 
-  it("down 008–006: запись прогресса и чтение попыток убираются, права 004 и 005 остаются", async () => {
-    await migrate(testDb.url, "down", 3);
+  it("down 009–006: запись прогресса и чтение попыток убираются, права 004 и 005 остаются", async () => {
+    await migrate(testDb.url, "down", 4);
     try {
       const policies = await db.query<{ tablename: string; policyname: string }>(
         "select tablename, policyname from pg_policies where tablename in ('user_progress', 'submissions') order by 1, 2",
@@ -427,8 +451,8 @@ describe("откат миграций 008–003", () => {
     }
   });
 
-  it("down 008–005: политика и права на submissions удаляются, user_progress остаётся", async () => {
-    await migrate(testDb.url, "down", 4);
+  it("down 009–005: политика и права на submissions удаляются, user_progress остаётся", async () => {
+    await migrate(testDb.url, "down", 5);
     try {
       const policies = await db.query("select 1 from pg_policies where tablename = 'submissions'");
 
@@ -440,8 +464,8 @@ describe("откат миграций 008–003", () => {
     }
   });
 
-  it("down 008–004: политика и права на user_progress удаляются, права 003 остаются", async () => {
-    await migrate(testDb.url, "down", 5);
+  it("down 009–004: политика и права на user_progress удаляются, права 003 остаются", async () => {
+    await migrate(testDb.url, "down", 6);
     try {
       const policies = await db.query("select 1 from pg_policies where tablename = 'user_progress'");
 
@@ -453,8 +477,8 @@ describe("откат миграций 008–003", () => {
     }
   });
 
-  it("down 008–003 убирает политики, права и функцию, но оставляет роль; up возвращает всё", async () => {
-    await migrate(testDb.url, "down", 6);
+  it("down 009–003 убирает политики, права и функцию, но оставляет роль; up возвращает всё", async () => {
+    await migrate(testDb.url, "down", 7);
     try {
       const policies = await db.query("select 1 from pg_policies where schemaname = 'public'");
       const grants = await db.query("select 1 from information_schema.role_table_grants where grantee = $1", [APP_DB_ROLE]);

@@ -435,7 +435,7 @@ select relname, relrowsecurity, relforcerowsecurity, pg_get_userbyid(relowner) a
 - Тесты: `tests/gamification.test.ts` (24: формулы, XP и повтор, подсказка, урок, уровень, `first_code`, серия на границе суток в Asia/Bishkek и после пропуска, `streak_3`, `no_hints_5`, `/stats`, `/achievements`, откат попытки без права UPDATE), `tests/appRole.test.ts` (права 008, начисление под ролью, откат 008). `npm test` 427, `typecheck`, `build` — 0. В одном из четырёх полных прогонов упал тест песочницы «нет доступа: setTimeout» через ~10 с (текст ошибки не снят; предположительно дочерний процесс не прислал `ready` за 10 с под параллельной нагрузкой — `gamification.test.ts` тоже запускает песочницу). Отдельно и в остальных прогонах — зелёный. Это не дефект кода B7; лимит старта и нагрузку тестов пересмотреть в B10.
 - Supabase: на момент миграции пользователей 0 — пересчитывать старый XP не нужно. Пробный прогон Up 008 в `BEGIN … ROLLBACK` с `applyReward` под ролью, затем `npm run migrate` → `008_gamification`. Под `codequest_api`: урок 1 курса JS → XP 8 + 8 + 25, `first_lesson`, `first_code`, повтор → 0, `/stats` `{ xp: 41, todayXp: 41, streakCurrent: 1 }`, `/achievements` 6; тестовый пользователь удалён.
 
-### B8. AI Mentor
+### B8. AI Mentor — ✅ выполнено 2026-12-03
 
 **Файлы:** `plugins/ai.ts`, `services/mentor.service.ts`, `services/mentor.prompts.ts`, контроллер/роут/схема, `tests/mentor.test.ts` (AI-плагин мокается).
 
@@ -446,7 +446,23 @@ select relname, relrowsecurity, relforcerowsecurity, pg_get_userbyid(relowner) a
 - Модель: Claude (перед кодом свериться с документацией Claude API и взять актуальный id лёгкой модели). Системный промпт: русский, для новичка, не выдавать полное решение, контекст = условие + код + ошибка, **без** скрытых тестов и `answer`.
 - Без `ANTHROPIC_API_KEY` или при ошибке API → заранее написанная подсказка из `exercises.options.hints` (демо не падает).
 
-- [ ] Тесты: hint пишет `hint_usage`; промпт не содержит `answer`; arena → 403; фоллбэк без ключа; 21-й запрос за минуту → 429.
+- [x] Тесты: hint пишет `hint_usage`; промпт не содержит `answer`; arena → 403; фоллбэк без ключа; 21-й запрос за минуту → 429.
+
+**Выполнено (2026-12-03):**
+- Контракт — docs/API.md, «AI Mentor»: `POST /mentor/hint { exerciseId, code?, error? }` → `{ hint, level, source: "ai" | "fallback", disclaimer }`; `POST /mentor/explain { lessonId?, topic?, code? }` (нужно хотя бы одно) → `{ explanation, source: "ai", disclaimer }`. Новые коды: `403 MENTOR_DISABLED`, `503 MENTOR_UNAVAILABLE`.
+- **Модель — `claude-haiku-5-5`**, а не Opus 5.5 (по умолчанию в скилле `claude-api`): PLAN просит лёгкую модель, подсказка короткая, важна скорость. `max_tokens` 4096, `effort: "low"`, без temperature / thinking-параметров (модель их не принимает), таймаут 15 с, 1 повтор. `stop_reason` не `end_turn` или пустой текст → считается сбоем. В лог — только тип ошибки и HTTP-статус, без ключа и промпта.
+- `plugins/ai.ts`: `AiClient { complete({ system, prompt }) }`; создаётся только в `index.ts` при заданном `ANTHROPIC_API_KEY` (пустое значение = не задан). `ApiConfig.ai` без значения по умолчанию — тесты передают поддельный клиент.
+- Подсказка: в транзакции — задание (без `answer`) → доступ к уроку (`LESSON_LOCKED`) → arena → запись `hint_usage` → уровень = число запросов по заданию (1, 2, дальше 3). Запрос к Claude — **вне** транзакции. Контекст модели — условие, варианты, стартовый код, только открытые тесты, код и ошибка ученика; данные — в тегах, системный промпт говорит, что это не инструкции.
+- **Поле `source`** — сверх плана: клиент видит, ответил AI или сработала заранее написанная подсказка.
+- **Заранее написанные подсказки** — по 3 на каждое из 36 заданий (`seeds/hints.ts` → `exercises.options.hints`); если у задания их нет — общие по типу. Тест проверяет, что подсказки не содержат ответа (эталон, верный вариант, значения пропусков).
+- **`/mentor/explain` без AI → `503 MENTOR_UNAVAILABLE`**: заранее написанного объяснения произвольной темы нет.
+- Подсказка запрошена → бонус ×1,5 за задание пропадает (B7, `without_hint`), даже если AI не ответил: подсказка показана в любом случае. Колонка `submissions.used_hint` не используется — источник правды `hint_usage`.
+- Rate limit — **20 в минуту на пользователя** (ключ — id из JWT, не IP), общий на `/mentor/*`, стоит после `requireAuth`.
+- Миграция 009 (`009_hint_usage_insert.sql`): `INSERT (user_id, exercise_id)` на `hint_usage` + `self_insert`.
+- Arena: проверка `403 MENTOR_DISABLED` есть и покрыта тестом, но в seed заданий с `arena = true` пока нет — B9.
+- Тесты: `tests/mentor.test.ts` (15), `tests/ai.test.ts` (3: SDK с подменённым `fetch` — форма запроса, отказ, `max_tokens`, пустой ответ, 400), `env`, `seedContent` (подсказки), `appRole` (права 009, откат). `npm test` 449, `typecheck`, `build` — 0.
+- Supabase: пробный прогон Up 009 в `BEGIN … ROLLBACK` (своя вставка — да; чужая, `created_at`, `UPDATE`, `DELETE` → `42501`; у ролей Data API прав нет), затем `npm run migrate` → `009_hint_usage_insert`, `npm run seed` (подсказки в `options.hints`). Под `codequest_api` без ключа: 4 подсказки к `code`-заданию урока 1 → уровни 1/2/3/3, `source: "fallback"`, текст совпадает с seed; закрытый урок → 403, explain → 503; после подсказок XP 10 (без бонуса), задание без подсказки — 8 (5 × 1,5); тестовый пользователь удалён.
+- **Не проверено:** настоящий вызов Claude API — в `.env` нет `ANTHROPIC_API_KEY`. Проверено только через SDK с подменённым `fetch`. Перед демо: задать ключ, вызвать `/mentor/hint` и `/mentor/explain`, убедиться, что `source: "ai"`.
 
 ### B9. Проекты и Code Arena
 
@@ -503,6 +519,7 @@ select relname, relrowsecurity, relforcerowsecurity, pg_get_userbyid(relowner) a
   - `password_hash NOT NULL` — вход только по паролю, OAuth не в MVP;
   - `user_profiles.timezone` проверять в zod (B2);
   - в `lessons` нет «типа урока / критериев завершения» из раздела 5 ТЗ — сейчас урок завершается по заданиям (B5).
+- **`npm audit` после B8: 2 уязвимости moderate** — `@stablelib/ed25519@1.0.3` (GHSA-x3ff-w252-2g7j) через `@anthropic-ai/sdk@1.16.0` → `standardwebhooks@1.4.1`. Код проверки подписей вебхуков API не вызывает. `npm audit fix` не запускался; решить в B10 (override `@stablelib/ed25519` с проверкой тестами или обновление SDK).
 - **Тесты на настоящем PostgreSQL**: по умолчанию — PGlite. Перед деплоем стоит один раз прогнать `npm test` с `TEST_DATABASE_URL` на локальном PostgreSQL / отдельной тестовой базе.
 
 ---

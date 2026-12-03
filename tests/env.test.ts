@@ -190,3 +190,12 @@ describe("parseEnv: CORS_ORIGINS", () => {
     expect(() => parseEnv(envWith({ CORS_ORIGINS: value }))).toThrow(/CORS_ORIGINS/);
   });
 });
+
+describe("ANTHROPIC_API_KEY (B8)", () => {
+  it("необязательна: не задана или пустая → undefined; заданная сохраняется", () => {
+    expect(parseEnv(envWith()).ANTHROPIC_API_KEY).toBeUndefined();
+    expect(parseEnv(envWith({ ANTHROPIC_API_KEY: "" })).ANTHROPIC_API_KEY).toBeUndefined();
+    expect(parseEnv(envWith({ ANTHROPIC_API_KEY: "  " })).ANTHROPIC_API_KEY).toBeUndefined();
+    expect(parseEnv(envWith({ ANTHROPIC_API_KEY: "sk-ant-test" })).ANTHROPIC_API_KEY).toBe("sk-ant-test");
+  });
+});

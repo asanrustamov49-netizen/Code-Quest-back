@@ -3,9 +3,10 @@ import express, { type Express } from "express";
 import type { JwtExpiresIn } from "./config/env";
 import { createCors } from "./middlewares/cors";
 import { errorHandler } from "./middlewares/errorHandler";
-import { createRequireAuth } from "./middlewares/auth";
+import { createRequireAuth, getAuthUser } from "./middlewares/auth";
 import { notFound } from "./middlewares/notFound";
 import { createRateLimit } from "./middlewares/rateLimit";
+import type { AiClient } from "./plugins/ai";
 import type { Db } from "./plugins/db";
 import { createSandbox, type Sandbox } from "./plugins/sandbox";
 import { createAchievementsRouter, createStatsRouter } from "./routes/stats.routes";
@@ -14,6 +15,7 @@ import { createCoursesRouter } from "./routes/courses.routes";
 import { createExercisesRouter } from "./routes/exercises.routes";
 import { createHealthRouter } from "./routes/health.routes";
 import { createLessonsRouter } from "./routes/lessons.routes";
+import { createMentorRouter } from "./routes/mentor.routes";
 import { createProgressRouter } from "./routes/progress.routes";
 import { createAuthService } from "./services/auth.service";
 import { createCoursesService } from "./services/courses.service";
@@ -21,6 +23,7 @@ import { createAchievementsService } from "./services/achievements.service";
 import { createExercisesService } from "./services/exercises.service";
 import { createGamificationService, type Clock } from "./services/gamification.service";
 import { createLessonsService } from "./services/lessons.service";
+import { createMentorService } from "./services/mentor.service";
 import { createProgressService } from "./services/progress.service";
 
 export type ApiConfig = {
@@ -37,9 +40,17 @@ export type ApiConfig = {
   rateLimit?: {
     /** Запросов в минуту с одного IP на `/auth/register` + `/auth/login` (по умолчанию 10). */
     authPerMinute?: number;
+    /** Запросов в минуту от одного пользователя на `/mentor/*` (по умолчанию 20). */
+    mentorPerMinute?: number;
   };
   /** Песочница для кода (B6). По умолчанию — `createSandbox()`; тесты могут передать свою. */
   sandbox?: Sandbox;
+  /**
+   * AI для наставника (B8). Не задан — наставник работает без AI: заранее написанные подсказки,
+   * `/mentor/explain` → 503. Значения по умолчанию нет намеренно: клиент Claude создаёт только
+   * `index.ts` при заданном ANTHROPIC_API_KEY, тесты не должны случайно ходить в настоящий API.
+   */
+  ai?: AiClient;
   /** Сколько `/health` ждёт ответа БД, мс (по умолчанию 2000). */
   healthDbTimeoutMs?: number;
   /** Текущее время для XP, серии и дневной цели (B7). По умолчанию `new Date()`; тесты подменяют. */
@@ -78,6 +89,17 @@ export function createApi(config: ApiConfig): Express {
   app.use("/progress", createProgressRouter({ service: createProgressService(config.db, clock), requireAuth }));
   app.use("/stats", createStatsRouter({ service: createGamificationService(config.db, clock), requireAuth }));
   app.use("/achievements", createAchievementsRouter({ service: createAchievementsService(config.db), requireAuth }));
+  app.use(
+    "/mentor",
+    createMentorRouter({
+      service: createMentorService(config.db, config.ai),
+      requireAuth,
+      limit: createRateLimit(config.rateLimit?.mentorPerMinute ?? 20, {
+        key: (req) => `user:${getAuthUser(req).id}`,
+        message: "Слишком много запросов к AI-наставнику. Повторите через минуту",
+      }),
+    }),
+  );
 
   app.use(notFound);
   app.use(errorHandler);

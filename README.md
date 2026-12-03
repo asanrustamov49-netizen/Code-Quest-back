@@ -35,10 +35,11 @@ Backend отвечает за:
 | HTTP | Express 5, `cors` |
 | Валидация | zod 4 |
 | БД | PostgreSQL (хостинг — Supabase, только как БД), драйвер `pg`, миграции `node-pg-migrate` (SQL-файлы) |
+| AI-наставник | Claude API, `@anthropic-ai/sdk` (модель `claude-haiku-5-5`, необязательно) |
 | Тесты | vitest, supertest, PGlite (PostgreSQL в WASM) |
 | Деплой | Render (API), Supabase (БД) |
 
-Запланировано: Claude API SDK (B8), `helmet` (B10). Точные версии — в [AGENTS.md](AGENTS.md#стек).
+Запланировано: `helmet` (B10). Точные версии — в [AGENTS.md](AGENTS.md#стек).
 
 ## Архитектура
 
@@ -158,14 +159,13 @@ $env:ALLOW_PRODUCTION_MIGRATE_DOWN = "yes"; npm run migrate:down; Remove-Item En
 | `JWT_SECRET` | да (для API) | — | секрет подписи JWT (HS256), от 32 символов. Смена секрета разлогинивает всех |
 | `JWT_EXPIRES_IN` | нет | `7d` | срок жизни токена: число + `s`/`m`/`h`/`d` (`15m`, `12h`, `7d`) |
 | `DEMO_USER_PASSWORD` | нет (только `npm run seed`) | — | пароль демо-аккаунта `demo@codequest.dev`, от 8 символов; пусто — аккаунт не создаётся |
+| `ANTHROPIC_API_KEY` | нет | — | ключ Claude API для AI-наставника (модель `claude-haiku-5-5`). Пусто — `/mentor/hint` отдаёт заранее написанные подсказки, `/mentor/explain` отвечает `503 MENTOR_UNAVAILABLE`. Ключ не логируется |
 
 **CORS:** разрешены только точные origins из `CORS_ORIGINS`, без `*` и без credentials (авторизация — Bearer-токен, не cookies). Origin пишется без пути, query, `#` и без `/` в конце — иначе приложение не стартует. Preview-домены Vercel автоматически **не** разрешаются.
 
 Только для команды `migrate:down`: `ALLOW_PRODUCTION_MIGRATE_DOWN=yes` — временное разрешение отката production-базы. Задаётся только в окружении одной команды: из `.env` не принимается, и если найден там, откат блокируется. API её не читает. См. «Защита отката» выше.
 
 Только для тестов: `TEST_DATABASE_URL` — прогнать тесты на настоящем PostgreSQL вместо PGlite. **Схема `public` в этой базе удаляется**, поэтому имя базы должно содержать `test` (например, `codequest_test`).
-
-Появится позже: `ANTHROPIC_API_KEY` (B8).
 
 ## Авторизация
 
@@ -201,13 +201,14 @@ $env:ALLOW_PRODUCTION_MIGRATE_DOWN = "yes"; npm run migrate:down; Remove-Item En
 
 ## Зависимости
 
-- **Runtime:** `express` 5, `zod` 4, `pg`, `cors`, `node-pg-migrate`, `jsonwebtoken`, `bcryptjs`, `express-rate-limit`.
+- **Runtime:** `express` 5, `zod` 4, `pg`, `cors`, `node-pg-migrate`, `jsonwebtoken`, `bcryptjs`, `express-rate-limit`, `@anthropic-ai/sdk` (B8).
 - **Dev:** `typescript` 7, `tsx`, `vitest`, `supertest`, `@electric-sql/pglite` + `@electric-sql/pglite-socket` (PostgreSQL для тестов), `@types/*`.
-- **`overrides`** в `package.json`: `glob ^14.0.7`, `minimatch ^11.0.10`. Это транзитивные зависимости `node-pg-migrate@9`, который сам объявляет `glob ~13.0.0`; в ветках 13.x / 10.x нет исправлений для GHSA-qxr8-q827-836c, GHSA-g3hv-75wg-m249 и GHSA-c859-jr93-m5j4. С overrides `npm audit` показывает 0 уязвимостей; тесты и миграции up/down проверены. При обновлении `node-pg-migrate` overrides нужно пересмотреть — подробности в [docs/PLAN.md](docs/PLAN.md#открытые-вопросы-backend).
+- **`overrides`** в `package.json`: `glob ^14.0.7`, `minimatch ^11.0.10`. Это транзитивные зависимости `node-pg-migrate@9`, который сам объявляет `glob ~13.0.0`; в ветках 13.x / 10.x нет исправлений для GHSA-qxr8-q827-836c, GHSA-g3hv-75wg-m249 и GHSA-c859-jr93-m5j4. С overrides `npm audit` показывал 0 уязвимостей (до B8); тесты и миграции up/down проверены. При обновлении `node-pg-migrate` overrides нужно пересмотреть — подробности в [docs/PLAN.md](docs/PLAN.md#открытые-вопросы-backend).
+- **`npm audit` после B8:** 2 уязвимости уровня moderate — `@stablelib/ed25519@1.0.3` (GHSA-x3ff-w252-2g7j, подделка подписи Ed25519) через `@anthropic-ai/sdk` → `standardwebhooks@1.4.1`. Этот код проверяет подписи вебхуков и в API не вызывается (мы только отправляем запросы в Messages API). `npm audit fix` не запускался — решение отложено (PLAN, открытые вопросы).
 
 ## Тесты
 
-Тесты в `tests/`: health, ошибки, валидация, env, CORS, плагин БД, миграции, RLS и права ролей Supabase (эмуляция), защита `migrate:down` (правила и CLI), seed (идемпотентность), контент курса (эталонные решения проходят тесты задач). Тесты БД работают на настоящем движке PostgreSQL (PGlite или `TEST_DATABASE_URL`), без моков.
+Тесты в `tests/`: health, ошибки, валидация, env, CORS, плагин БД, миграции, RLS и права ролей Supabase (эмуляция), защита `migrate:down` (правила и CLI), seed (идемпотентность), контент курса (эталонные решения проходят тесты задач, подсказки не раскрывают ответ), AI-наставник (поддельный AI-клиент; запрос к Claude API — через SDK с подменённым `fetch`, без сети). Тесты БД работают на настоящем движке PostgreSQL (PGlite или `TEST_DATABASE_URL`), без моков.
 
 ### Роль приложения на Supabase (`codequest_api`)
 
@@ -268,4 +269,5 @@ DROP ROLE codequest_rls_probe;
 - Один язык курсов — JavaScript (ТЗ: «один законченный курс JavaScript»).
 - **Песочница для кода (B6) — ограниченная, уровня MVP** (ТЗ допускает). Каждый запуск — отдельный процесс Node (`plugins/sandbox`): пустой env (нет секретов API), `--permission` (нет чтения/записи файлов, дочерних процессов, workers, addons), лимит памяти 64 МБ, общий лимит времени 2 с с принудительным kill, не больше 2 запусков одновременно и 20 в очереди. Внутри — `node:vm` с собственным глобальным объектом (`DONT_CONTEXTIFY`), без `require`, `process`, таймеров, `eval`. `vm` сам по себе не граница безопасности: защиту дают отдельный процесс и kill. Это не изоляция уровня контейнера (Judge0 / Piston / gVisor) — для публичного запуска после хакатона песочницу стоит вынести в отдельный сервис.
 - Песочница проверена тестами на Windows (Node 25.2); на Linux / Render — проверить при деплое (B10).
+- **AI-наставник (B8)** работает и без ключа Claude API: подсказки к заданиям тогда берутся из заранее написанных (по 3 на задание, `options.hints`), объяснение тем недоступно (`503`). Запрос к Claude — не дольше 15 с, 1 повтор; при сбое — та же заранее написанная подсказка. Лимит — 20 запросов в минуту на пользователя, в памяти процесса.
 - Остальное, что не входит в MVP, — [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md#21-mvp-и-этапы-развития-тз-8-10).
