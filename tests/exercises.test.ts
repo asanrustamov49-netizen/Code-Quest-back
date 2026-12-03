@@ -244,7 +244,14 @@ describe("POST /exercises/:id/submit", () => {
 
     const ok = await submit(id(), { answer: right }, token);
     expect(ok.status).toBe(200);
-    expect(ok.body.data).toEqual({ status: "passed", passed: true, feedback: expect.any(String), xpAwarded: 0, newAchievements: [] });
+    expect(ok.body.data).toEqual({
+      status: "passed",
+      passed: true,
+      feedback: expect.any(String),
+      lessonCompleted: false,
+      xpAwarded: 0,
+      newAchievements: [],
+    });
 
     const bad = await submit(id(), { answer: wrong }, token);
     expect(bad.status).toBe(200);

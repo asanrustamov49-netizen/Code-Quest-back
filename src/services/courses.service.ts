@@ -87,19 +87,34 @@ export async function getLessonAccess(client: PoolClient, userId: string, lesson
   const row = target.rows[0];
   if (!row) return null;
 
+  const lessons = await getCourseLessonStatuses(client, userId, row.course_id);
+  return { courseId: row.course_id, moduleId: row.module_id, status: lessons.find((l) => l.id === lessonId)!.status };
+}
+
+/** Уроки курса в сквозном порядке со статусами пользователя (внутри `withUserContext`). */
+export async function getCourseLessonStatuses(
+  client: PoolClient,
+  userId: string,
+  courseId: number,
+): Promise<{ id: number; status: LessonStatus }[]> {
   const { rows: lessons } = await client.query<{ id: number; prerequisite_lesson_id: number | null }>(
     `select l.id, l.prerequisite_lesson_id
        from lessons l
        join modules m on m.id = l.module_id
       where m.course_id = $1
       order by m.position, m.id, l.position, l.id`,
-    [row.course_id],
+    [courseId],
   );
   const statuses = getLessonStatuses(
     lessons.map((l) => ({ id: l.id, prerequisiteLessonId: l.prerequisite_lesson_id })),
     await completedLessonIds(client, userId),
   );
-  return { courseId: row.course_id, moduleId: row.module_id, status: statuses.get(lessonId)! };
+  return lessons.map((l) => ({ id: l.id, status: statuses.get(l.id)! }));
+}
+
+/** Процент пройденных уроков: целое 0–100, курс без уроков → 0. */
+export function progressPercent(done: number, total: number): number {
+  return percent(done, total);
 }
 
 export function createCoursesService(db: Db) {

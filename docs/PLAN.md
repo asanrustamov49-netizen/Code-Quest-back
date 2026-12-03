@@ -376,7 +376,15 @@ select relname, relrowsecurity, relforcerowsecurity, pg_get_userbyid(relowner) a
 - Урок считается завершённым автоматически, когда пройдены все его задания (вызывается из submit) — отдельный `POST /progress/lesson-complete` оставляем для уроков-теорий без заданий.
 - `GET /progress` → `{ courseId, percent, lastLessonId, nextLessonId, completedLessons[] }` — даёт «Продолжить урок» и «рекомендацию следующего шага» для Dashboard.
 
-- [ ] Тест: после всех заданий урока он `completed`, `nextLessonId` указывает на следующий.
+- [x] Тест: после всех заданий урока он `completed`, `nextLessonId` указывает на следующий.
+
+**Выполнено (2026-12-03):**
+- Контракт — docs/API.md, раздел «Прогресс». Решения по открытым местам: `GET /progress` — один курс, `?courseId` необязателен (по умолчанию первый опубликованный); `lastLessonId` — по `started_at` / `completed_at` без новых колонок; `nextLessonId` — первый `current`; в ответ submit добавлено `lessonCompleted` (эта попытка завершила урок); `lesson-complete` для урока с заданиями → `409 LESSON_HAS_EXERCISES`.
+- Завершение считает и `code` / `fix_bug`: **до B6 ни один урок seed-курса завершить нельзя** — в каждом есть задание с кодом. Исключать их ради достижимости не стали.
+- Миграция 006 (`006_progress_write.sql`): чтение своих попыток (`user_id, exercise_id, status`), запись `user_progress` (`status`, `completed_at`), политики `self_select` / `self_insert` / `self_update`.
+- Тесты: `tests/progress.test.ts` (автозавершение, неверная попытка после завершения, изоляция, `/progress`, `lesson-complete`, без `UPDATE` на `user_progress` → 500 и откат попытки), `tests/appRole.test.ts` (права 006, точный upsert и завершение под ролью, откат 006). `npm test` 352, `typecheck`, `build` — 0.
+- Не проверено: две параллельные попытки в одном уроке на настоящем PostgreSQL (PGlite — одна сессия).
+- Supabase: пробный прогон Up 006 в `BEGIN … ROLLBACK` с теми же запросами под ролью (upsert ×2, завершение урока, чужой `UPDATE` → 0 строк, `select answer` → `42501`), затем `npm run migrate` → `006_progress_write`. Под `codequest_api`: `GET /progress` 200, submit → `lessonCompleted: false` (в уроке есть код), `lesson-complete` → 409, `?courseId=999999` → 404; тестовый пользователь удалён.
 
 ### B6. Sandbox для кода пользователя
 
@@ -405,6 +413,7 @@ select relname, relrowsecurity, relforcerowsecurity, pg_get_userbyid(relowner) a
 - `GET /achievements` → каталог с `earned/earnedAt`.
 
 - [ ] **Из аудита B1:** хранить начисленный XP с датой (например, новая миграция `submissions.xp_awarded integer NOT NULL DEFAULT 0` или журнал `xp_events`). Без этого не посчитать `todayXp` и дневную цель из ТЗ 3.2: в `user_stats` есть только общий `xp`. Решить до реализации B5/B7.
+  - **Решено 2026-12-03 (перед B5):** журнал `xp_events` (`user_id`, `amount`, `reason` — `exercise` | `lesson` | `project`, ссылка на задание / урок / проект, `created_at`), миграция в B7. Колонка `submissions.xp_awarded` не подходит: XP за урок, завершённый через `POST /progress/lesson-complete`, не связан ни с одной попыткой. `todayXp` = сумма `amount` за сегодня в `timezone` пользователя.
 - [ ] Тесты из Review Focus #2 и #5; бонус без подсказки; выдача `first_code` ровно один раз.
 
 ### B8. AI Mentor

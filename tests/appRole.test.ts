@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { APP_DB_ROLE, createDb, type Db } from "../src/plugins/db";
+import { completeLessonIfSolved, startLesson } from "../src/services/progress.service";
 import { migrate, resetDatabase, startTestDatabase, type TestDatabase } from "./helpers/testDatabase";
 
 /**
@@ -93,23 +94,28 @@ describe("роль codequest_app", () => {
     expect(await privilege(`has_table_privilege('${APP_DB_ROLE}', 'user_stats', 'DELETE')`)).toBe(false);
   });
 
-  it("user_progress (миграция 004): только чтение user_id, lesson_id, status", async () => {
-    const column = (col: string) => privilege(`has_column_privilege('${APP_DB_ROLE}', 'user_progress', '${col}', 'SELECT')`);
+  it("user_progress (миграции 004, 006): чтение, запись статуса; attempts и удаление — нет", async () => {
+    const column = (col: string, p: string) => privilege(`has_column_privilege('${APP_DB_ROLE}', 'user_progress', '${col}', '${p}')`);
 
-    for (const col of ["user_id", "lesson_id", "status"]) expect(await column(col), col).toBe(true);
-    for (const col of ["attempts", "started_at", "completed_at"]) expect(await column(col), col).toBe(false);
-    for (const p of ["INSERT", "UPDATE", "DELETE", "TRUNCATE"]) {
+    for (const col of ["user_id", "lesson_id", "status", "started_at", "completed_at"]) expect(await column(col, "SELECT"), col).toBe(true);
+    expect(await column("attempts", "SELECT")).toBe(false);
+    for (const col of ["user_id", "lesson_id", "status", "completed_at"]) expect(await column(col, "INSERT"), col).toBe(true);
+    for (const col of ["attempts", "started_at"]) expect(await column(col, "INSERT"), col).toBe(false);
+    for (const col of ["status", "completed_at"]) expect(await column(col, "UPDATE"), col).toBe(true);
+    for (const col of ["user_id", "lesson_id", "attempts", "started_at"]) expect(await column(col, "UPDATE"), col).toBe(false);
+    for (const p of ["DELETE", "TRUNCATE"]) {
       expect(await privilege(`has_table_privilege('${APP_DB_ROLE}', 'user_progress', '${p}')`), p).toBe(false);
     }
   });
 
-  it("submissions (миграция 005): только INSERT user_id, exercise_id, answer, status", async () => {
+  it("submissions (миграции 005, 006): INSERT попытки, чтение только user_id, exercise_id, status", async () => {
     const column = (col: string, p: string) => privilege(`has_column_privilege('${APP_DB_ROLE}', 'submissions', '${col}', '${p}')`);
 
     for (const col of ["user_id", "exercise_id", "answer", "status"]) expect(await column(col, "INSERT"), col).toBe(true);
     for (const col of ["id", "result", "used_hint", "created_at"]) expect(await column(col, "INSERT"), col).toBe(false);
+    for (const col of ["user_id", "exercise_id", "status"]) expect(await column(col, "SELECT"), col).toBe(true);
+    for (const col of ["id", "answer", "result", "used_hint", "created_at"]) expect(await column(col, "SELECT"), col).toBe(false);
     for (const col of ["id", "user_id", "exercise_id", "answer", "status", "result", "used_hint", "created_at"]) {
-      expect(await column(col, "SELECT"), col).toBe(false);
       expect(await column(col, "UPDATE"), col).toBe(false);
     }
     expect(await privilege(`has_table_privilege('${APP_DB_ROLE}', 'submissions', 'DELETE')`)).toBe(false);
@@ -181,7 +187,7 @@ describe("политики под ролью приложения (db.withUserCo
     ).rejects.toMatchObject({ code: "42501" });
   });
 
-  it("user_progress: видно только свой прогресс, без пользователя — ничего, записать нельзя", async () => {
+  it("user_progress: видно только свой прогресс, без пользователя — ничего, чужое не записать", async () => {
     await db.query("insert into courses (id, slug, title, description, language, level) values (1, 'c', 'C', 'd', 'javascript', 'beginner')");
     await db.query("insert into modules (id, course_id, slug, title, position) values (1, 1, 'm', 'M', 1)");
     await db.query("insert into lessons (id, module_id, slug, title, content_md, position) values (1, 1, 'l', 'L', 'x', 1)");
@@ -197,9 +203,39 @@ describe("политики под ролью приложения (db.withUserCo
       expect(none.rows).toEqual([]);
       await expect(
         db.withUserContext(USER_A, (client) =>
-          client.query("insert into user_progress (user_id, lesson_id, status) values ($1, 1, 'in_progress')", [USER_A]),
+          client.query("insert into user_progress (user_id, lesson_id, status) values ($1, 1, 'in_progress')", [USER_B]),
         ),
       ).rejects.toMatchObject({ code: "42501" });
+    } finally {
+      await db.query("delete from courses");
+    }
+  });
+
+  it("user_progress (006): upsert начала урока и завершение работают под ролью; чужую строку не изменить", async () => {
+    await db.query("insert into courses (id, slug, title, description, language, level) values (1, 'c', 'C', 'd', 'javascript', 'beginner')");
+    await db.query("insert into modules (id, course_id, slug, title, position) values (1, 1, 'm', 'M', 1)");
+    await db.query("insert into lessons (id, module_id, slug, title, content_md, position) values (1, 1, 'l', 'L', 'x', 1)");
+    await db.query(
+      `insert into exercises (id, lesson_id, slug, type, prompt, answer, position) values (1, 1, 'e', 'choice', 'p', '{"index":0}', 1)`,
+    );
+    await db.query("insert into user_progress (user_id, lesson_id, status) values ($1, 1, 'in_progress')", [USER_B]);
+    try {
+      const completed = await db.withUserContext(USER_A, async (client) => {
+        await startLesson(client, USER_A, 1);
+        await startLesson(client, USER_A, 1);
+        await client.query("insert into submissions (user_id, exercise_id, answer, status) values ($1, 1, '{}', 'passed')", [USER_A]);
+        const first = await completeLessonIfSolved(client, USER_A, 1);
+        const again = await completeLessonIfSolved(client, USER_A, 1);
+        const foreign = await client.query("update user_progress set status = 'completed' where user_id = $1", [USER_B]);
+        return { first, again, foreign: foreign.rowCount };
+      });
+
+      expect(completed).toEqual({ first: true, again: false, foreign: 0 });
+      const { rows } = await db.query("select user_id, status from user_progress order by status");
+      expect(rows).toEqual([
+        { user_id: USER_A, status: "completed" },
+        { user_id: USER_B, status: "in_progress" },
+      ]);
     } finally {
       await db.query("delete from courses");
     }
@@ -231,7 +267,8 @@ describe("политики под ролью приложения (db.withUserCo
 
   it.each([
     ["password_hash", "select password_hash from users"],
-    ["закрытая таблица", "select * from submissions"],
+    ["закрытая таблица", "select * from hint_usage"],
+    ["ответ в чужой попытке", "select answer from submissions"],
     ["журнал миграций", "select * from pgmigrations"],
     ["DDL", "create table hack (id int)"],
     ["изменение контента", "delete from courses"],
@@ -255,9 +292,30 @@ describe("политики под ролью приложения (db.withUserCo
   });
 });
 
-describe("откат миграций 005, 004 и 003", () => {
-  it("down 005: политика и права на submissions удаляются, user_progress остаётся", async () => {
+describe("откат миграций 006, 005, 004 и 003", () => {
+  it("down 006: запись прогресса и чтение попыток убираются, права 004 и 005 остаются", async () => {
     await migrate(testDb.url, "down", 1);
+    try {
+      const policies = await db.query<{ tablename: string; policyname: string }>(
+        "select tablename, policyname from pg_policies where tablename in ('user_progress', 'submissions') order by 1, 2",
+      );
+
+      expect(policies.rows).toEqual([
+        { tablename: "submissions", policyname: "self_insert" },
+        { tablename: "user_progress", policyname: "self_select" },
+      ]);
+      expect(await privilege(`has_column_privilege('${APP_DB_ROLE}', 'user_progress', 'status', 'UPDATE')`)).toBe(false);
+      expect(await privilege(`has_column_privilege('${APP_DB_ROLE}', 'user_progress', 'completed_at', 'SELECT')`)).toBe(false);
+      expect(await privilege(`has_column_privilege('${APP_DB_ROLE}', 'submissions', 'status', 'SELECT')`)).toBe(false);
+      expect(await privilege(`has_column_privilege('${APP_DB_ROLE}', 'user_progress', 'status', 'SELECT')`)).toBe(true);
+      expect(await privilege(`has_column_privilege('${APP_DB_ROLE}', 'submissions', 'status', 'INSERT')`)).toBe(true);
+    } finally {
+      await migrate(testDb.url, "up");
+    }
+  });
+
+  it("down 006 + 005: политика и права на submissions удаляются, user_progress остаётся", async () => {
+    await migrate(testDb.url, "down", 2);
     try {
       const policies = await db.query("select 1 from pg_policies where tablename = 'submissions'");
 
@@ -269,8 +327,8 @@ describe("откат миграций 005, 004 и 003", () => {
     }
   });
 
-  it("down 005 + 004: политика и права на user_progress удаляются, права 003 остаются", async () => {
-    await migrate(testDb.url, "down", 2);
+  it("down 006–004: политика и права на user_progress удаляются, права 003 остаются", async () => {
+    await migrate(testDb.url, "down", 3);
     try {
       const policies = await db.query("select 1 from pg_policies where tablename = 'user_progress'");
 
@@ -282,8 +340,8 @@ describe("откат миграций 005, 004 и 003", () => {
     }
   });
 
-  it("down 005 + 004 + 003 убирает политики, права и функцию, но оставляет роль; up возвращает всё", async () => {
-    await migrate(testDb.url, "down", 3);
+  it("down 006–003 убирает политики, права и функцию, но оставляет роль; up возвращает всё", async () => {
+    await migrate(testDb.url, "down", 4);
     try {
       const policies = await db.query("select 1 from pg_policies where schemaname = 'public'");
       const grants = await db.query("select 1 from information_schema.role_table_grants where grantee = $1", [APP_DB_ROLE]);

@@ -4,6 +4,7 @@ import type { Exercise, ExerciseType, PublicTestCase, SubmitResult } from "../ty
 import { AppError } from "../utils/AppError";
 import { answerSchemaFor, checkAnswer, isCheckableType } from "./checkers";
 import { getLessonAccess } from "./courses.service";
+import { completeLessonIfSolved, startLesson } from "./progress.service";
 
 export type ExercisesService = ReturnType<typeof createExercisesService>;
 
@@ -67,7 +68,7 @@ export function createExercisesService(db: Db) {
     });
   }
 
-  /** Проверка ответа и запись попытки — в одной транзакции (сюда же встанет начисление XP, B7). */
+  /** Проверка ответа, запись попытки и завершение урока (B5) — в одной транзакции (сюда же встанет начисление XP, B7). */
   async function submit(userId: string, exerciseId: number, answer: Record<string, unknown>): Promise<SubmitResult> {
     return db.withUserContext(userId, async (client) => {
       const { rows } = await client.query<{ lesson_id: number; type: ExerciseType; answer: unknown }>(
@@ -93,12 +94,15 @@ export function createExercisesService(db: Db) {
 
       const result = checkAnswer(row.type, row.answer, parsed.data);
       const status = result.passed ? "passed" : "failed";
+      await startLesson(client, userId, row.lesson_id);
       await client.query(
         "insert into submissions (user_id, exercise_id, answer, status) values ($1, $2, $3::jsonb, $4)",
         [userId, exerciseId, JSON.stringify(parsed.data), status],
       );
 
-      return { status, passed: result.passed, feedback: result.feedback, xpAwarded: 0, newAchievements: [] };
+      const lessonCompleted = result.passed && (await completeLessonIfSolved(client, userId, row.lesson_id));
+
+      return { status, passed: result.passed, feedback: result.feedback, lessonCompleted, xpAwarded: 0, newAchievements: [] };
     });
   }
 

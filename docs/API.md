@@ -54,6 +54,7 @@ Stack trace и внутренние тексты ошибок в ответ ни
 | 403 | `LESSON_LOCKED` | урок закрыт: не пройден предыдущий урок или prerequisite | нет |
 | 404 | `NOT_FOUND` | нет такого маршрута (или метода на маршруте); нет запрошенного объекта (например, курса) | нет |
 | 409 | `EMAIL_TAKEN` | регистрация с email, который уже занят | нет |
+| 409 | `LESSON_HAS_EXERCISES` | `POST /progress/lesson-complete` для урока с заданиями | нет |
 | 413 | `PAYLOAD_TOO_LARGE` | тело больше 100 КБ | нет |
 | 429 | `RATE_LIMITED` | превышен лимит запросов (см. раздел «Лимиты») | нет |
 | 500 | `INTERNAL_ERROR` | непредвиденная ошибка сервера; подробности — только в логах | нет |
@@ -348,15 +349,47 @@ curl -X POST http://localhost:4000/health -H "Content-Type: application/json" -d
 **`200`:**
 
 ```json
-{ "data": { "status": "passed", "passed": true, "feedback": "Верно!", "xpAwarded": 0, "newAchievements": [] } }
+{ "data": { "status": "passed", "passed": true, "feedback": "Верно!", "lessonCompleted": false, "xpAwarded": 0, "newAchievements": [] } }
 ```
 
 - `status` — `passed` | `failed`; `passed` — то же логическим значением.
 - `feedback` — сообщение для ученика на русском. Правильный ответ в нём не раскрывается.
 - `xpAwarded` всегда `0` и `newAchievements` всегда `[]` до B7 (геймификация); поле `levelUp` появится там же. Поле `tests` (результаты тестов) появится для `code` / `fix_bug` в B6.
-- Каждая попытка (верная и неверная) сохраняется в истории решений. Завершение урока по заданиям — B5.
+- `lessonCompleted` — `true`, если именно эта попытка завершила урок (все задания урока решены); при повторных попытках в уже завершённом уроке — `false` (с B5).
+- Каждая попытка (верная и неверная) сохраняется в истории решений.
 
 Ошибки: `400 VALIDATION_ERROR`, `401 UNAUTHORIZED`, `403 LESSON_LOCKED`, `404 NOT_FOUND`, `501 NOT_IMPLEMENTED` (задания `code` / `fix_bug` до B6).
+
+## Прогресс (реализовано в B5)
+
+**Когда урок завершается.** Урок с заданиями завершается автоматически: при верной попытке (`POST /exercises/:id/submit`), после которой у пользователя есть хотя бы одна верная попытка по **каждому** заданию урока, включая `code` / `fix_bug`. Урок без заданий (только теория) завершается вызовом `POST /progress/lesson-complete`. Завершённый урок остаётся завершённым: неверные попытки после этого его не «открывают» обратно.
+
+> Пока проверка кода не работает (до B6), уроки, в которых есть задания `code` / `fix_bug`, завершить нельзя. В курсе JavaScript такие задания есть в каждом уроке.
+
+### `GET /progress` 🔒
+
+Query: `courseId` — необязательно, целое положительное. Без него — первый опубликованный курс (по `id`).
+
+**`200`:**
+
+```json
+{ "data": { "courseId": 1, "percent": 8, "completedLessons": [1], "lastLessonId": 2, "nextLessonId": 2 } }
+```
+
+- `percent` — как `progressPercent` в `GET /courses`.
+- `completedLessons` — id завершённых уроков курса в порядке курса.
+- `lastLessonId` — урок курса, с которым пользователь работал последним (последний начатый или завершённый); `null`, если ещё не начинал. Урок считается начатым с первой отправки ответа по его заданию.
+- `nextLessonId` — рекомендация следующего шага: первый открытый незавершённый урок курса (статус `current`) в порядке курса; `null`, если курс пройден. Для «Продолжить урок» на Dashboard.
+
+Ошибки: `400 VALIDATION_ERROR` (`query.courseId`), `401 UNAUTHORIZED`, `404 NOT_FOUND` (курса нет, он не опубликован или опубликованных курсов нет).
+
+### `POST /progress/lesson-complete` 🔒
+
+Тело: `{ "lessonId": 5 }` — для уроков **без заданий**. Повторный вызов для завершённого урока — тот же ответ `200`.
+
+**`200`:** `{ "data": { "lessonId": 5, "status": "completed", "nextLessonId": 6 } }` — `nextLessonId` как в `GET /progress`.
+
+Ошибки: `400 VALIDATION_ERROR`, `401 UNAUTHORIZED`, `403 LESSON_LOCKED`, `404 NOT_FOUND`, `409 LESSON_HAS_EXERCISES` (у урока есть задания — он завершается только через их решение).
 
 ## Запланировано (не реализовано)
 
@@ -365,7 +398,6 @@ curl -X POST http://localhost:4000/health -H "Content-Type: application/json" -d
 | Группа | Эндпоинты | Задача |
 |---|---|---|
 | Exercises (код) | проверка `code` / `fix_bug` в `POST /exercises/:id/submit` | B6 |
-| Progress | `GET /progress`, `POST /progress/lesson-complete` | B5 |
 | Stats | `GET /stats`, `GET /achievements` | B7 |
 | AI Mentor | `POST /mentor/hint`, `POST /mentor/explain` | B8 |
 | Projects / Arena | `GET /projects`, `GET /projects/:id`, `PATCH /projects/:id/checklist`, `POST /projects/:id/complete`, `GET /arena`, `GET /exercises/:id/review` | B9 |

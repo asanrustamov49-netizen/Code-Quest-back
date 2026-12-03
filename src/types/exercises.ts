@@ -36,6 +36,8 @@ export type SubmitResult = {
   status: "passed" | "failed";
   passed: boolean;
   feedback: string;
+  /** Эта попытка завершила урок (все задания урока решены). */
+  lessonCompleted: boolean;
   /** До B7 — всегда 0. */
   xpAwarded: number;
   /** До B7 — всегда []. */
