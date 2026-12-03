@@ -13,7 +13,7 @@ export type AchievementItem = AchievementInfo & {
   earnedAt: string | null;
 };
 
-/** Что начислила одна операция (submit, lesson-complete). */
+/** Что начислила одна операция (submit, lesson-complete, сдача проекта). */
 export type Reward = {
   xpAwarded: number;
   levelUp: boolean;

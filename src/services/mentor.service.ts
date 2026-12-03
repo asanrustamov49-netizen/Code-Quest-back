@@ -21,7 +21,7 @@ export type MentorService = ReturnType<typeof createMentorService>;
 
 /** Колонки задания для наставника. `answer` не выбирается: модель его не должна видеть. */
 type MentorExerciseRow = {
-  lesson_id: number;
+  lesson_id: number | null;
   type: ExerciseType;
   prompt: string;
   starter_code: string | null;
@@ -70,7 +70,7 @@ export function createMentorService(db: Db, ai: AiClient | undefined) {
       );
       const row = rows[0];
       if (!row) throw new AppError(404, "NOT_FOUND", "Задание не найдено");
-      await assertLessonOpen(client, userId, row.lesson_id, "Задание не найдено");
+      if (row.lesson_id !== null) await assertLessonOpen(client, userId, row.lesson_id, "Задание не найдено");
       if (row.arena) {
         throw new AppError(403, "MENTOR_DISABLED", "В Code Arena подсказки AI-наставника недоступны — решите задачу самостоятельно");
       }

@@ -10,7 +10,8 @@ export type PublicTestCase = { name: string; call: string; expected: unknown };
 /** Задание для клиента: без `answer`, подсказок и скрытых тестов. */
 export type Exercise = {
   id: number;
-  lessonId: number;
+  /** `null` — задача Code Arena вне уроков (B9). */
+  lessonId: number | null;
   slug: string;
   type: ExerciseType;
   position: number;
@@ -57,4 +58,20 @@ export type SubmitResult = {
   levelUp: boolean;
   /** Достижения, полученные этой попыткой. */
   newAchievements: AchievementInfo[];
+};
+
+/** Задача Code Arena в `GET /arena` (B9). */
+export type ArenaTask = Exercise & {
+  solved: boolean;
+  attempts: number;
+  /** Можно открыть разбор: задача решена или попыток не меньше 3. */
+  reviewAvailable: boolean;
+};
+
+/** Разбор задачи Arena (`GET /exercises/:id/review`): здесь открываются эталон и скрытые тесты. */
+export type ExerciseReview = {
+  exerciseId: number;
+  solution: string | null;
+  explanation: string | null;
+  tests: (PublicTestCase & { hidden: boolean })[];
 };

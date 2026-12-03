@@ -464,16 +464,30 @@ select relname, relrowsecurity, relforcerowsecurity, pg_get_userbyid(relowner) a
 - Supabase: пробный прогон Up 009 в `BEGIN … ROLLBACK` (своя вставка — да; чужая, `created_at`, `UPDATE`, `DELETE` → `42501`; у ролей Data API прав нет), затем `npm run migrate` → `009_hint_usage_insert`, `npm run seed` (подсказки в `options.hints`). Под `codequest_api` без ключа: 4 подсказки к `code`-заданию урока 1 → уровни 1/2/3/3, `source: "fallback"`, текст совпадает с seed; закрытый урок → 403, explain → 503; после подсказок XP 10 (без бонуса), задание без подсказки — 8 (5 × 1,5); тестовый пользователь удалён.
 - **Не проверено:** настоящий вызов Claude API — в `.env` нет `ANTHROPIC_API_KEY`. Проверено только через SDK с подменённым `fetch`. Перед демо: задать ключ, вызвать `/mentor/hint` и `/mentor/explain`, убедиться, что `source: "ai"`.
 
-### B9. Проекты и Code Arena
+### B9. Проекты и Code Arena — ✅ выполнено 2026-12-03
 
 **Файлы:** `services/projects.service.ts`, `services/arena.service.ts`, контроллеры/роуты, тесты.
 
 - `GET /projects` (статус locked/available/completed по `required_module_id`), `GET /projects/:id`, `PATCH /projects/:id/checklist`, `POST /projects/:id/complete { code }` → прогон тестов проекта через sandbox, при успехе `completed` + XP + `project_done`.
 - `GET /arena` → задания с `arena=true`; submit тот же; после решения — `GET /exercises/:id/review` с эталонным разбором (только если `passed` или ≥3 попытки).
 
-- [ ] **Из аудита B1:** колонка для сданного кода проекта (например, `user_projects.submitted_code text`) — сейчас в `user_projects` только `checklist_state` и `result_url`.
-- [ ] **Из аудита B1:** Arena. `exercises.lesson_id NOT NULL`, то есть задание Arena обязано принадлежать уроку. Решить: Arena-задания в отдельном скрытом уроке/курсе или миграция, разрешающая `lesson_id NULL` для `arena = true` (с `CHECK`).
-- [ ] Тесты: проект закрыт до завершения модуля; complete с неверным кодом → не завершён; разбор недоступен до решения.
+- [x] **Из аудита B1:** колонка для сданного кода проекта — `user_projects.submitted_code text` (миграция 010).
+- [x] **Из аудита B1:** Arena — **решено:** `lesson_id NULL` разрешён только для `arena = true` (`CHECK exercises_lesson_or_arena_check`, миграция 010). Скрытый урок отвергнут: его пришлось бы исключать из карты курса, прогресса и `LESSON_LOCKED`.
+- [x] Тесты: проект закрыт до завершения модуля; complete с неверным кодом → не завершён; разбор недоступен до решения.
+
+**Выполнено (2026-12-03):**
+- Контракт — docs/API.md, «Мини-проекты» и «Code Arena». Новые коды: `403 PROJECT_LOCKED`, `403 REVIEW_LOCKED`.
+- **Проекты.** Статус: `completed` → `locked` (не пройдены все уроки модуля `required_module_id`) → `in_progress` → `available`; начатый или завершённый проект обратно не закрывается. Закрытый проект можно открыть (`GET`), но не отмечать и не сдавать.
+- **Как проверяется проект** (ТЗ: «требует уточнения») — **по тестам** в песочнице B6; чек-лист — памятка ученика, на завершение не влияет; `result_url` не используется. `PATCH /projects/:id/checklist` принимает массив отметок по всем пунктам (`{ done: boolean[] }`), длина сверяется с проектом.
+- Сдача — как submit кода: проект и доступ → песочница **вне транзакции** → транзакция: строка `user_projects` (`insert … on conflict do nothing` + `select … for update`), затем `applyReward` (блокировка `user_stats`). Порядок блокировок: `user_projects` → `user_stats`.
+- `submitted_code` — последний сданный код, а после завершения — только код успешной сдачи (неудачная попытка не портит портфолио). Портфолио по ТЗ — список `completed` в `GET /projects`; отдельной публичной страницы нет.
+- XP проекта — `xp_reward` один раз (`xp_events`, `reason = 'project'`), без бонусов; успешная сдача засчитывает день серии. `project_done` выдаётся (`projects_completed` считает `user_projects`).
+- Одна песочница на задания и проекты (`createApi`): общий лимит одновременных запусков и очередь. `runInSandbox` вынесен в `exercises.service.ts` и используется обоими сервисами.
+- **Arena.** Задачи вне уроков (`lesson_id NULL`) открыты всем без прохождения курса; `GET /arena` — с `solved`, `attempts`, `reviewAvailable`. Submit — общий; `lessonCompleted` всегда `false`. Подсказок в Arena нет, поэтому XP всегда ×1,5 — **осознанно**, правило B7 не менялось. Разбор (`GET /exercises/:id/review`) — только для `arena`, после верной попытки или 3 попыток: эталон, `answer.explanation`, все тесты со скрытыми. У заданий уроков разбора нет (404) — их ответы по-прежнему не раскрываются.
+- Seed: 4 задачи Arena (`seeds/arena.ts`: 3 `code` + 1 `fix_bug`, у каждой открытые и скрытые тесты и разбор). Проекты не менялись.
+- Миграция 010 (`010_projects_arena.sql`): `exercises.lesson_id` nullable + `CHECK`, `user_projects.submitted_code`, права `codequest_app` на `user_projects` (SELECT / INSERT по колонкам, UPDATE `status, checklist_state, submitted_code, completed_at`, без DELETE) + `self_select` / `self_insert` / `self_update`. Down задачи Arena не удаляет: при их наличии `SET NOT NULL` упадёт — данные не теряются молча.
+- Тесты: `tests/projects.test.ts` (13), `tests/arena.test.ts` (8), `appRole` (права 010, своя/чужая строка, CHECK, откат 010), `seed` / `seedContent` / `sandbox` (задачи Arena и проекты через настоящую песочницу).
+- **Не применено на Supabase** (по указанию — без деплоя): миграция 010 и seed Arena. Проверен только пробный прогон Up 010 в `BEGIN … ROLLBACK` на Supabase: задание без урока и без `arena` → `23514`, задача Arena без урока вставляется; под `codequest_app` своя строка `user_projects` создаётся, блокируется (`for update`) и обновляется; чужая вставка, `DELETE`, чтение `result_url` → `42501`, чужой `UPDATE` — 0 строк; у ролей Data API прав нет; после ROLLBACK следов нет. **Применить перед демо:** `npm run migrate`, затем `npm run seed`.
 
 ### B10. Документация API и деплой backend
 

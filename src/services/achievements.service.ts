@@ -36,7 +36,8 @@ const COUNTERS: Record<string, (client: PoolClient, userId: string) => Promise<n
           )`,
       [userId],
     ),
-  // projects_completed — B9 (у роли пока нет доступа к user_projects).
+  projects_completed: (client, userId) =>
+    count(client, "select count(*)::int as n from user_projects where user_id = $1 and status = 'completed'", [userId]),
 };
 
 async function count(client: PoolClient, sql: string, params: unknown[]): Promise<number> {

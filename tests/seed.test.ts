@@ -61,18 +61,19 @@ describe("seed на мигрированной базе", () => {
     firstIds = await idsBySlug();
   });
 
-  it("записывает курс, 4 модуля, 12 уроков, задания, 6 достижений и 3 проекта", async () => {
+  it("записывает курс, 4 модуля, 12 уроков, задания, задачи Arena, 6 достижений и 3 проекта", async () => {
     const counts = await countRows();
 
     expect(counts).toEqual({
       courses: 1,
       modules: 4,
       lessons: 12,
-      exercises: firstSummary.exercises,
+      exercises: firstSummary.exercises + firstSummary.arena,
       achievements: 6,
       projects: 3,
     });
-    expect(counts.exercises).toBeGreaterThanOrEqual(24);
+    expect(firstSummary.exercises).toBeGreaterThanOrEqual(24);
+    expect(firstSummary.arena).toBeGreaterThanOrEqual(3);
   });
 
   it("повторный запуск не создаёт дубликатов и сохраняет id", async () => {
@@ -133,7 +134,7 @@ describe("seed на мигрированной базе", () => {
 
   it("каждое code-задание имеет 3–5 тестов (проверка по данным в БД)", async () => {
     const result = await db.query<{ slug: string; n: number }>(
-      "select slug, jsonb_array_length(tests)::int as n from exercises where type = 'code'",
+      "select slug, jsonb_array_length(tests)::int as n from exercises where type = 'code' and not arena",
     );
 
     expect(result.rows.length).toBe(12);
@@ -156,6 +157,20 @@ describe("seed на мигрированной базе", () => {
       { slug: "expense-tracker", module: "js-functions-arrays" },
     ]);
     expect(columns.rows.map((c) => c.column_name)).not.toContain("solution");
+  });
+
+  it("задачи Arena — вне уроков, с arena = true, без подсказок; разбор в answer", async () => {
+    const { rows } = await db.query<{ slug: string; lesson_id: number | null; options: unknown; answer: { solution?: string; explanation?: string } }>(
+      "select slug, lesson_id, options, answer from exercises where arena order by position",
+    );
+
+    expect(rows.length).toBe(firstSummary.arena);
+    for (const row of rows) {
+      expect(row.lesson_id, row.slug).toBeNull();
+      expect(row.options, row.slug).toBeNull();
+      expect(row.answer.solution, row.slug).toEqual(expect.any(String));
+      expect(row.answer.explanation, row.slug).toEqual(expect.any(String));
+    }
   });
 
   it("seed не создаёт пользователей", async () => {

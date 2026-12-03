@@ -5,7 +5,7 @@ CodeQuest — игровая платформа для изучения прог
 
 Это **отдельный репозиторий backend**. Frontend (Next.js, Vercel) и mobile (Flutter) живут в своих репозиториях и общаются с API только по REST. Контракт для них — [docs/API.md](docs/API.md): любое изменение эндпоинта сначала фиксируется там.
 
-**Выполнено:** B0 (каркас), B1 (БД, миграции, seed, CORS), исправления по аудиту B1 (B1.1, B1.2), B2 (авторизация) и B2.1 (роль приложения `codequest_app` и RLS-политики, миграция 003; применено на Supabase), B3 (курсы и карта прогресса, миграция 004), B4 (уроки и задания без кода, миграция 005), B5 (прогресс, миграция 006), B6 (песочница для кода, миграция 007), B7 (XP, уровни, серия, достижения, миграция 008), B8 (AI-наставник, миграция 009). Следующая задача — B9 (проекты и Code Arena).
+**Выполнено:** B0 (каркас), B1 (БД, миграции, seed, CORS), исправления по аудиту B1 (B1.1, B1.2), B2 (авторизация) и B2.1 (роль приложения `codequest_app` и RLS-политики, миграция 003; применено на Supabase), B3 (курсы и карта прогресса, миграция 004), B4 (уроки и задания без кода, миграция 005), B5 (прогресс, миграция 006), B6 (песочница для кода, миграция 007), B7 (XP, уровни, серия, достижения, миграция 008), B8 (AI-наставник, миграция 009), B9 (мини-проекты и Code Arena, миграция 010). Следующая задача — B10 (документация API и деплой).
 
 Полное техническое задание продукта — [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md).
 
@@ -50,16 +50,16 @@ backend/
 │   ├── index.ts          env → пул БД → проверка БД → createApi → listen; SIGTERM/SIGINT
 │   ├── createApi.ts      createApi({ corsOrigins, db, auth, … }) — сборка приложения без listen (импортируют тесты)
 │   ├── config/           env.ts, zod.ts (русская локаль zod)
-│   ├── routes/           health.routes.ts, auth.routes.ts, courses.routes.ts, lessons.routes.ts, exercises.routes.ts, progress.routes.ts, stats.routes.ts (/stats, /achievements), mentor.routes.ts
+│   ├── routes/           health.routes.ts, auth.routes.ts, courses.routes.ts, lessons.routes.ts, exercises.routes.ts, progress.routes.ts, stats.routes.ts (/stats, /achievements), mentor.routes.ts, projects.routes.ts, arena.routes.ts
 │   ├── middlewares/      cors.ts, errorHandler.ts, notFound.ts, validate.ts, auth.ts (requireAuth), rateLimit.ts
-│   ├── controllers/      health.controller.ts, auth.controller.ts, courses.controller.ts, lessons.controller.ts, exercises.controller.ts, progress.controller.ts, stats.controller.ts, mentor.controller.ts
-│   ├── schemas/          params.schema.ts (idParamsSchema), auth.schema.ts, courses.schema.ts, exercises.schema.ts, progress.schema.ts, mentor.schema.ts
-│   ├── types/            auth.ts, courses.ts, exercises.ts, progress.ts, gamification.ts, mentor.ts, express.d.ts (req.user)
-│   ├── services/         auth.service.ts, courses.service.ts, lessons.service.ts, exercises.service.ts, progress.service.ts, gamification.service.ts, achievements.service.ts, mentor.service.ts + mentor.prompts.ts (промпты, заранее написанные подсказки), checkers/ (проверка ответов без кода)
+│   ├── controllers/      health.controller.ts, auth.controller.ts, courses.controller.ts, lessons.controller.ts, exercises.controller.ts, progress.controller.ts, stats.controller.ts, mentor.controller.ts, projects.controller.ts, arena.controller.ts
+│   ├── schemas/          params.schema.ts (idParamsSchema), auth.schema.ts, courses.schema.ts, exercises.schema.ts, progress.schema.ts, mentor.schema.ts, projects.schema.ts
+│   ├── types/            auth.ts, courses.ts, exercises.ts, progress.ts, gamification.ts, mentor.ts, projects.ts, express.d.ts (req.user)
+│   ├── services/         auth.service.ts, courses.service.ts, lessons.service.ts, exercises.service.ts, progress.service.ts, gamification.service.ts, achievements.service.ts, mentor.service.ts + mentor.prompts.ts (промпты, заранее написанные подсказки), projects.service.ts, arena.service.ts, checkers/ (проверка ответов без кода)
 │   ├── plugins/          db.ts, logger.ts, jwt.ts, password.ts, sandbox/ (index.ts — fork и очередь, runner.ts — дочерний процесс), ai.ts (Claude API)
 │   └── utils/            AppError.ts
-├── migrations/           001_init.sql, 002_security_indexes.sql, 003_app_role_rls.sql, 004_courses_progress_read.sql, 005_submissions_insert.sql, 006_progress_write.sql, 007_submissions_result.sql, 008_gamification.sql, 009_hint_usage_insert.sql — SQL-миграции node-pg-migrate
-├── seeds/                index.ts (CLI), seedDatabase.ts, demo-user.ts, course-js.ts, hints.ts (подсказки без AI), achievements.ts, projects.ts, types.ts
+├── migrations/           001_init.sql, 002_security_indexes.sql, 003_app_role_rls.sql, 004_courses_progress_read.sql, 005_submissions_insert.sql, 006_progress_write.sql, 007_submissions_result.sql, 008_gamification.sql, 009_hint_usage_insert.sql, 010_projects_arena.sql — SQL-миграции node-pg-migrate
+├── seeds/                index.ts (CLI), seedDatabase.ts, demo-user.ts, course-js.ts, hints.ts (подсказки без AI), arena.ts (задачи Code Arena), achievements.ts, projects.ts, types.ts
 ├── scripts/              migrateDownGuard.ts — служебные CLI-проверки (не код API, в dist не попадают)
 ├── tests/                *.test.ts + helpers/ (testDatabase.ts, testApi.ts, runSeedCode.ts)
 ├── docs/                 PLAN.md, API.md
@@ -171,7 +171,7 @@ backend/
 - **Начисление** — `applyReward(client, userId, now, { exercise?, lesson?, activity })` в той же транзакции, что запись попытки (submit, шаг 3) или завершение урока-теории. Первым делом `select … from user_stats … for update` — начисления пользователя идут по очереди. Порядок блокировок: `user_progress` → `user_stats`; не менять.
 - Журнал `xp_events` (миграция 008): одна строка на начисление, `day` — дата в поясе пользователя (`todayXp`), `without_hint` фиксируется при начислении. «Первое решение / завершение» = вставка прошла (`on conflict … do nothing` по уникальным частичным индексам).
 - Серия засчитывается верной попыткой (в том числе повторной) или первым завершением урока. Хранимый `streak_current` после пропуска дня устаревает — показывать только через `effectiveStreak` (`/stats` и `/auth/me`).
-- Достижения — `grantAchievements` (`achievements.service.ts`), счётчики по `criteria.type`; `projects_completed` — B9 (у роли нет доступа к `user_projects`).
+- Достижения — `grantAchievements` (`achievements.service.ts`), счётчики по `criteria.type` (`projects_completed` — с B9).
 - Миграция 008: `xp_events` (SELECT/INSERT своих), `user_stats` UPDATE (`xp, level, streak_*, last_active_date, updated_at`) + `self_update`, `user_achievements` SELECT/INSERT, `hint_usage` SELECT (`user_id, exercise_id`).
 
 ### B8 — AI-наставник
@@ -182,6 +182,14 @@ backend/
 - Подсказки без AI — `seeds/hints.ts` (по 3 на задание); новое задание в seed без подсказок не пройдёт `tests/seedContent.test.ts`. Подсказка не должна содержать ответ — это тоже проверяет тест.
 - Rate limit `/mentor/*` — 20/мин на пользователя (`createRateLimit(n, { key })`, ключ `user:<id>`), после `requireAuth`.
 - Миграция 009: `hint_usage` — `INSERT (user_id, exercise_id)` + `self_insert`.
+
+### B9 — мини-проекты и Code Arena
+- Контракт — docs/API.md, «Мини-проекты» и «Code Arena».
+- **Проект проверяется тестами** в песочнице; чек-лист — памятка (`checklist_state` — массив boolean). Статус считает `projectStatus`: `completed` → `locked` (модуль не пройден) → `in_progress` → `available`. Закрытый проект: `GET` — можно, отметки и сдача — `403 PROJECT_LOCKED`.
+- Сдача проекта — те же три шага, что submit кода; песочница общая (одна на `createApi`), `runInSandbox` — из `exercises.service.ts`. В транзакции: `user_projects` (`on conflict do nothing` + `for update`) → `applyReward({ project })`. Порядок блокировок `user_projects` → `user_stats` не менять.
+- **Задача Arena — `exercises.arena = true` и `lesson_id IS NULL`** (CHECK из миграции 010 не даёт заданию без урока быть не-Arena). Всё, что читает `lesson_id`, обязано учитывать `null`: `assertLessonOpen(…, null)` пропускает проверку, submit не трогает прогресс уроков, наставник отвечает `MENTOR_DISABLED`.
+- **Разбор (`GET /exercises/:id/review`) — единственное место, где клиенту уходят `answer` и скрытые тесты**, и только для `arena` после верной попытки или 3 попыток (`REVIEW_AFTER_ATTEMPTS`). Для заданий уроков разбора нет.
+- Миграция 010: `exercises.lesson_id` nullable + CHECK; `user_projects.submitted_code`; права и политики на `user_projects` (без DELETE, `result_url` не выдан).
 
 ### B1 — CORS
 - `middlewares/cors.ts` (пакет `cors`) подключён **первым** в `createApi`, поэтому CORS-заголовки есть и у ответов с ошибками.

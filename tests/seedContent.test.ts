@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { achievements } from "../seeds/achievements";
+import { arenaExercises } from "../seeds/arena";
 import { exerciseHints } from "../seeds/hints";
 import { javascriptCourse } from "../seeds/course-js";
 import { projects } from "../seeds/projects";
@@ -43,6 +44,7 @@ describe("структура курса JavaScript (требования B1)", (
       ...javascriptCourse.modules.map((m) => m.slug),
       ...lessons.map((l) => l.slug),
       ...exercises.map((e) => e.slug),
+      ...arenaExercises.map((e) => e.slug),
       ...projects.map((p) => p.slug),
     ];
     expect(new Set(slugs).size).toBe(slugs.length);
@@ -110,6 +112,21 @@ describe("достижения и проекты", () => {
     (_slug, project) => {
       expect(runTestCases(project.solution, project.tests).filter((r) => !r.passed)).toEqual([]);
       expect(runTestCases(project.starterCode, project.tests).some((r) => !r.passed)).toBe(true);
+    },
+  );
+});
+
+describe("задачи Code Arena (B9)", () => {
+  it.each(arenaExercises.map((e) => [e.slug, e] as const))(
+    "%s: 3–5 тестов, есть открытые и скрытые, эталон проходит все, стартовый код — нет, разбор написан",
+    (_slug, exercise) => {
+      expect(exercise.tests.length).toBeGreaterThanOrEqual(3);
+      expect(exercise.tests.length).toBeLessThanOrEqual(5);
+      expect(exercise.tests.some((t) => t.hidden)).toBe(true);
+      expect(exercise.tests.some((t) => !t.hidden)).toBe(true);
+      expect(runTestCases(exercise.answer.solution, exercise.tests).filter((r) => !r.passed)).toEqual([]);
+      expect(runTestCases(exercise.starterCode, exercise.tests).some((r) => !r.passed)).toBe(true);
+      expect(exercise.answer.explanation.trim().length).toBeGreaterThan(50);
     },
   );
 });

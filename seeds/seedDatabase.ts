@@ -1,16 +1,19 @@
 import type { PoolClient } from "pg";
 import type { Db } from "../src/plugins/db";
 import { achievements } from "./achievements";
+import { arenaExercises } from "./arena";
 import { javascriptCourse } from "./course-js";
 import { exerciseHints } from "./hints";
 import { projects } from "./projects";
-import type { AchievementSeed, CourseSeed, ExerciseSeed, ProjectSeed } from "./types";
+import type { AchievementSeed, ArenaExerciseSeed, CourseSeed, ExerciseSeed, ProjectSeed } from "./types";
 
 export type SeedSummary = {
   courses: number;
   modules: number;
   lessons: number;
   exercises: number;
+  /** Задачи Code Arena (вне уроков). */
+  arena: number;
   achievements: number;
   projects: number;
 };
@@ -22,9 +25,14 @@ export type SeedSummary = {
  */
 export async function seedDatabase(db: Db): Promise<SeedSummary> {
   return db.withTransaction(async (client) => {
-    const summary: SeedSummary = { courses: 0, modules: 0, lessons: 0, exercises: 0, achievements: 0, projects: 0 };
+    const summary: SeedSummary = { courses: 0, modules: 0, lessons: 0, exercises: 0, arena: 0, achievements: 0, projects: 0 };
 
     const moduleIds = await upsertCourse(client, javascriptCourse, summary);
+
+    for (const [index, exercise] of arenaExercises.entries()) {
+      await upsertExercise(client, null, exercise, index + 1, true);
+      summary.arena++;
+    }
 
     for (const achievement of achievements) {
       await upsertAchievement(client, achievement);
@@ -94,17 +102,24 @@ async function upsertCourse(client: PoolClient, course: CourseSeed, summary: See
   return moduleIds;
 }
 
-async function upsertExercise(client: PoolClient, lessonId: number, exercise: ExerciseSeed, position: number) {
+async function upsertExercise(
+  client: PoolClient,
+  lessonId: number | null,
+  exercise: ExerciseSeed | ArenaExerciseSeed,
+  position: number,
+  arena = false,
+) {
   const starterCode = "starterCode" in exercise ? exercise.starterCode : null;
   // options = варианты ответа (choice / concept) + заранее написанные подсказки AI-наставника (B8).
-  const hints = exerciseHints[exercise.slug];
+  // У задач Arena подсказок нет (ТЗ 3.9).
+  const hints = arena ? undefined : exerciseHints[exercise.slug];
   const choices = "options" in exercise ? exercise.options : {};
   const options = hints || "options" in exercise ? { ...choices, ...(hints ? { hints } : {}) } : null;
   const tests = "tests" in exercise ? exercise.tests : null;
 
   await client.query(
     `insert into exercises (lesson_id, slug, type, prompt, starter_code, options, answer, tests, xp_reward, position, arena)
-     values ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, $9, $10, false)
+     values ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, $9, $10, $11)
      on conflict (slug) do update set
        lesson_id = excluded.lesson_id, type = excluded.type, prompt = excluded.prompt,
        starter_code = excluded.starter_code, options = excluded.options, answer = excluded.answer,
@@ -121,6 +136,7 @@ async function upsertExercise(client: PoolClient, lessonId: number, exercise: Ex
       toJson(tests),
       exercise.xpReward,
       position,
+      arena,
     ],
   );
 }

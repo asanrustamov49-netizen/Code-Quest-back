@@ -179,7 +179,7 @@ $env:ALLOW_PRODUCTION_MIGRATE_DOWN = "yes"; npm run migrate:down; Remove-Item En
 
 - Схема — [migrations/001_init.sql](migrations/001_init.sql): пользователи и профили, курсы → модули → уроки → задания, попытки, прогресс, статистика, достижения, проекты, использование подсказок.
 - Защита и индексы — [migrations/002_security_indexes.sql](migrations/002_security_indexes.sql): RLS на всех таблицах, отзыв прав у ролей Supabase Data API, индексы для внешних ключей.
-- Seed — [seeds/](seeds/): курс «JavaScript с нуля» (4 модуля × 3 урока, 36 заданий всех 6 типов из ТЗ), 6 достижений, 3 мини-проекта (Quiz Game, To-Do List, Expense Tracker). Демо-аккаунт — [seeds/demo-user.ts](seeds/demo-user.ts), создаётся при заданном `DEMO_USER_PASSWORD`.
+- Seed — [seeds/](seeds/): курс «JavaScript с нуля» (4 модуля × 3 урока, 36 заданий всех 6 типов из ТЗ), 4 задачи Code Arena (вне уроков, с разбором), 6 достижений, 3 мини-проекта (Quiz Game, To-Do List, Expense Tracker). Демо-аккаунт — [seeds/demo-user.ts](seeds/demo-user.ts), создаётся при заданном `DEMO_USER_PASSWORD`.
 
 ### Supabase: подключение и RLS
 
@@ -208,7 +208,7 @@ $env:ALLOW_PRODUCTION_MIGRATE_DOWN = "yes"; npm run migrate:down; Remove-Item En
 
 ## Тесты
 
-Тесты в `tests/`: health, ошибки, валидация, env, CORS, плагин БД, миграции, RLS и права ролей Supabase (эмуляция), защита `migrate:down` (правила и CLI), seed (идемпотентность), контент курса (эталонные решения проходят тесты задач, подсказки не раскрывают ответ), AI-наставник (поддельный AI-клиент; запрос к Claude API — через SDK с подменённым `fetch`, без сети). Тесты БД работают на настоящем движке PostgreSQL (PGlite или `TEST_DATABASE_URL`), без моков.
+Тесты в `tests/`: health, ошибки, валидация, env, CORS, плагин БД, миграции, RLS и права ролей Supabase (эмуляция), защита `migrate:down` (правила и CLI), seed (идемпотентность), контент курса (эталонные решения проходят тесты задач, подсказки не раскрывают ответ), AI-наставник (поддельный AI-клиент; запрос к Claude API — через SDK с подменённым `fetch`, без сети), мини-проекты и Code Arena (настоящая песочница). Тесты БД работают на настоящем движке PostgreSQL (PGlite или `TEST_DATABASE_URL`), без моков.
 
 ### Роль приложения на Supabase (`codequest_api`)
 

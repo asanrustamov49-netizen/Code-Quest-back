@@ -48,6 +48,14 @@ type CodeExercise = ExerciseBase & {
   answer: { solution: string };
 };
 
+/**
+ * Задача Code Arena (B9): только код, вне уроков. `answer.explanation` — разбор, который открывается
+ * после решения или 3 попыток (`GET /exercises/:id/review`).
+ */
+export type ArenaExerciseSeed = Omit<CodeExercise, "answer"> & {
+  answer: { solution: string; explanation: string };
+};
+
 export type ExerciseSeed = ChoiceExercise | FillBlankExercise | PredictOutputExercise | CodeExercise;
 export type ExerciseType = ExerciseSeed["type"];
 

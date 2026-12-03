@@ -63,6 +63,8 @@ export type RewardInput = {
   exercise?: { id: number; xpReward: number };
   /** Завершённый урок: XP — только при первом завершении. */
   lesson?: { id: number; xpReward: number };
+  /** Впервые сданный проект (B9): XP — только при первом завершении, без бонусов. */
+  project?: { id: number; xpReward: number };
   /** Засчитать день в серию, даже если XP не начислен (верная попытка, в том числе повторная). */
   activity: boolean;
 };
@@ -122,6 +124,19 @@ export async function applyReward(client: PoolClient, userId: string, now: Date,
     );
     if (inserted.rowCount) {
       xpAwarded += input.lesson.xpReward;
+      awarded = true;
+    }
+  }
+
+  if (input.project) {
+    const inserted = await client.query(
+      `insert into xp_events (user_id, amount, reason, project_id, day, created_at)
+       values ($1, $2, 'project', $3, $4::date, $5)
+       on conflict (user_id, project_id) where reason = 'project' do nothing`,
+      [userId, input.project.xpReward, input.project.id, today, now],
+    );
+    if (inserted.rowCount) {
+      xpAwarded += input.project.xpReward;
       awarded = true;
     }
   }

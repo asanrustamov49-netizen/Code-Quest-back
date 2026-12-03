@@ -16,7 +16,8 @@ export const EXERCISE_COLUMNS = "e.id, e.lesson_id, e.slug, e.type, e.position, 
 
 export type ExerciseRow = {
   id: number;
-  lesson_id: number;
+  /** `null` — задача Code Arena вне уроков (B9). */
+  lesson_id: number | null;
   slug: string;
   type: ExerciseType;
   position: number;
@@ -47,8 +48,9 @@ export function toExercise(row: ExerciseRow): Exercise {
   };
 }
 
-/** 404 / 403 по доступу к уроку задания. */
-async function assertLessonOpen(client: PoolClient, userId: string, lessonId: number): Promise<void> {
+/** 404 / 403 по доступу к уроку задания. Задача Arena без урока (`lessonId = null`) открыта всем. */
+export async function assertLessonOpen(client: PoolClient, userId: string, lessonId: number | null): Promise<void> {
+  if (lessonId === null) return;
   const access = await getLessonAccess(client, userId, lessonId);
   if (!access) throw notFound();
   if (access.status === "locked") {
@@ -66,6 +68,18 @@ function validationError(issues: readonly { path: readonly PropertyKey[]; messag
     message: issue.message,
   }));
   return new AppError(400, "VALIDATION_ERROR", "Некорректные данные запроса", details);
+}
+
+/** Прогон кода в песочнице (задания и проекты): переполненная очередь → `503 SANDBOX_BUSY`. */
+export async function runInSandbox(sandbox: Sandbox, code: string, tests: TestCase[]): Promise<SandboxResult> {
+  try {
+    return await sandbox.runTests(code, tests);
+  } catch (error) {
+    if (error instanceof SandboxBusyError) {
+      throw new AppError(503, "SANDBOX_BUSY", "Сейчас проверяется много решений. Попробуйте через несколько секунд.");
+    }
+    throw error;
+  }
 }
 
 type CheckedAnswer = {
@@ -97,15 +111,15 @@ export function createExercisesService(db: Db, sandbox: Sandbox, clock: Clock) {
   async function submit(userId: string, exerciseId: number, answer: Record<string, unknown>): Promise<SubmitResult> {
     const exercise = await db.withUserContext(userId, async (client) => {
       const { rows } = await client.query<{
-        lesson_id: number;
+        lesson_id: number | null;
         type: ExerciseType;
         answer: unknown;
         tests: TestCase[] | null;
         xp_reward: number;
-        lesson_xp_reward: number;
+        lesson_xp_reward: number | null;
       }>(
         `select e.lesson_id, e.type, e.answer, e.tests, e.xp_reward, l.xp_reward as lesson_xp_reward
-           from exercises e join lessons l on l.id = e.lesson_id
+           from exercises e left join lessons l on l.id = e.lesson_id
           where e.id = $1`,
         [exerciseId],
       );
@@ -124,7 +138,7 @@ export function createExercisesService(db: Db, sandbox: Sandbox, clock: Clock) {
     } else {
       const parsed = codeAnswerSchema.safeParse(answer);
       if (!parsed.success) throw validationError(parsed.error.issues);
-      const run = await runInSandbox(parsed.data.code, exercise.tests ?? []);
+      const run = await runInSandbox(sandbox, parsed.data.code, exercise.tests ?? []);
       checked = {
         status: run.status,
         feedback: codeFeedback(run),
@@ -136,18 +150,20 @@ export function createExercisesService(db: Db, sandbox: Sandbox, clock: Clock) {
     }
 
     const passed = checked.status === "passed";
+    const lessonId = exercise.lesson_id;
     const { lessonCompleted, reward } = await db.withUserContext(userId, async (client) => {
-      await startLesson(client, userId, exercise.lesson_id);
+      if (lessonId !== null) await startLesson(client, userId, lessonId);
       await client.query(
         "insert into submissions (user_id, exercise_id, answer, status, result) values ($1, $2, $3::jsonb, $4, $5::jsonb)",
         [userId, exerciseId, JSON.stringify(checked.answer), checked.status, checked.result === undefined ? null : JSON.stringify(checked.result)],
       );
       if (!passed) return { lessonCompleted: false, reward: { xpAwarded: 0, levelUp: false, newAchievements: [] } };
 
-      const completed = await completeLessonIfSolved(client, userId, exercise.lesson_id);
+      // Задача Arena (без урока) урок не завершает.
+      const completed = lessonId !== null && (await completeLessonIfSolved(client, userId, lessonId));
       const reward = await applyReward(client, userId, clock(), {
         exercise: { id: exerciseId, xpReward: exercise.xp_reward },
-        ...(completed ? { lesson: { id: exercise.lesson_id, xpReward: exercise.lesson_xp_reward } } : {}),
+        ...(completed && lessonId !== null ? { lesson: { id: lessonId, xpReward: exercise.lesson_xp_reward ?? 0 } } : {}),
         activity: true,
       });
       return { lessonCompleted: completed, reward };
@@ -161,17 +177,6 @@ export function createExercisesService(db: Db, sandbox: Sandbox, clock: Clock) {
       lessonCompleted,
       ...reward,
     };
-  }
-
-  async function runInSandbox(code: string, tests: TestCase[]): Promise<SandboxResult> {
-    try {
-      return await sandbox.runTests(code, tests);
-    } catch (error) {
-      if (error instanceof SandboxBusyError) {
-        throw new AppError(503, "SANDBOX_BUSY", "Сейчас проверяется много решений. Попробуйте через несколько секунд.");
-      }
-      throw error;
-    }
   }
 
   return { getExercise, submit };

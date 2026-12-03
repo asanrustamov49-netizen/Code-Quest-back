@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { arenaExercises } from "../seeds/arena";
 import { javascriptCourse } from "../seeds/course-js";
+import { projects } from "../seeds/projects";
 import { createSandbox, SandboxBusyError, type TestCase } from "../src/plugins/sandbox";
 
 /**
@@ -155,13 +157,17 @@ describe("ограничения", () => {
   });
 });
 
-describe("задания seed-курса с кодом", () => {
-  const exercises = javascriptCourse.modules
-    .flatMap((m) => m.lessons.flatMap((l) => l.exercises))
-    .flatMap((e) => (e.type === "code" || e.type === "fix_bug" ? [e] : []));
+describe("задания seed-курса с кодом, задачи Arena и проекты", () => {
+  const exercises = [
+    ...javascriptCourse.modules
+      .flatMap((m) => m.lessons.flatMap((l) => l.exercises))
+      .flatMap((e) => (e.type === "code" || e.type === "fix_bug" ? [e] : [])),
+    ...arenaExercises,
+  ].map((e) => ({ slug: e.slug, solution: e.answer.solution, starterCode: e.starterCode, tests: e.tests }));
+  const all = [...exercises, ...projects.map((p) => ({ slug: p.slug, solution: p.solution, starterCode: p.starterCode, tests: p.tests }))];
 
-  it.each(exercises.map((e) => [e.slug, e] as const))("%s: эталон проходит, стартовый код — нет", async (_slug, exercise) => {
-    const solved = await sandbox.runTests(exercise.answer.solution, exercise.tests);
+  it.each(all.map((e) => [e.slug, e] as const))("%s: эталон проходит, стартовый код — нет", async (_slug, exercise) => {
+    const solved = await sandbox.runTests(exercise.solution, exercise.tests);
     expect(solved.status, JSON.stringify(solved.tests)).toBe("passed");
 
     const starter = await sandbox.runTests(exercise.starterCode, exercise.tests);

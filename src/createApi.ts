@@ -10,6 +10,7 @@ import type { AiClient } from "./plugins/ai";
 import type { Db } from "./plugins/db";
 import { createSandbox, type Sandbox } from "./plugins/sandbox";
 import { createAchievementsRouter, createStatsRouter } from "./routes/stats.routes";
+import { createArenaRouter } from "./routes/arena.routes";
 import { createAuthRouter } from "./routes/auth.routes";
 import { createCoursesRouter } from "./routes/courses.routes";
 import { createExercisesRouter } from "./routes/exercises.routes";
@@ -17,6 +18,8 @@ import { createHealthRouter } from "./routes/health.routes";
 import { createLessonsRouter } from "./routes/lessons.routes";
 import { createMentorRouter } from "./routes/mentor.routes";
 import { createProgressRouter } from "./routes/progress.routes";
+import { createProjectsRouter } from "./routes/projects.routes";
+import { createArenaService } from "./services/arena.service";
 import { createAuthService } from "./services/auth.service";
 import { createCoursesService } from "./services/courses.service";
 import { createAchievementsService } from "./services/achievements.service";
@@ -25,6 +28,7 @@ import { createGamificationService, type Clock } from "./services/gamification.s
 import { createLessonsService } from "./services/lessons.service";
 import { createMentorService } from "./services/mentor.service";
 import { createProgressService } from "./services/progress.service";
+import { createProjectsService } from "./services/projects.service";
 
 export type ApiConfig = {
   /** Разрешённые origins фронтенда (точное совпадение). */
@@ -82,10 +86,15 @@ export function createApi(config: ApiConfig): Express {
   );
   app.use("/courses", createCoursesRouter({ service: createCoursesService(config.db), requireAuth }));
   app.use("/lessons", createLessonsRouter({ service: createLessonsService(config.db), requireAuth }));
+  // Одна песочница на задания и проекты: общий лимит одновременных запусков и очередь.
+  const sandbox = config.sandbox ?? createSandbox();
+  const arenaService = createArenaService(config.db);
   app.use(
     "/exercises",
-    createExercisesRouter({ service: createExercisesService(config.db, config.sandbox ?? createSandbox(), clock), requireAuth }),
+    createExercisesRouter({ service: createExercisesService(config.db, sandbox, clock), arena: arenaService, requireAuth }),
   );
+  app.use("/projects", createProjectsRouter({ service: createProjectsService(config.db, sandbox, clock), requireAuth }));
+  app.use("/arena", createArenaRouter({ service: arenaService, requireAuth }));
   app.use("/progress", createProgressRouter({ service: createProgressService(config.db, clock), requireAuth }));
   app.use("/stats", createStatsRouter({ service: createGamificationService(config.db, clock), requireAuth }));
   app.use("/achievements", createAchievementsRouter({ service: createAchievementsService(config.db), requireAuth }));
