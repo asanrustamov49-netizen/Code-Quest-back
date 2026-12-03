@@ -1,6 +1,9 @@
 import type { HintLevel } from "../services/mentor.prompts";
 
-/** `ai` — ответ модели, `fallback` — заранее написанная подсказка (AI не настроен или не ответил). */
+/**
+ * `ai` — ответ модели; `fallback` — офлайн-режим (AI не настроен или не ответил): заранее написанные
+ * подсказки, разбор частых ошибок, теория урока.
+ */
 export type MentorSource = "ai" | "fallback";
 
 export type HintResult = {
@@ -12,6 +15,12 @@ export type HintResult = {
 
 export type ExplainResult = {
   explanation: string;
-  source: "ai";
+  source: MentorSource;
+  disclaimer: string;
+};
+
+export type ChatResult = {
+  reply: string;
+  source: MentorSource;
   disclaimer: string;
 };

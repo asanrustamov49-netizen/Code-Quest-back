@@ -22,8 +22,8 @@ Backend отвечает за:
 
 | Статус | Что |
 |---|---|
-| ✅ Реализовано (B0–B7) | регистрация, вход, `GET`/`PATCH /auth/me` (JWT, bcrypt, rate limit), демо-аккаунт; `GET /health` (с проверкой БД, `503` при недоступной), единый формат ошибок, валидация запросов, CORS по allowlist; схема PostgreSQL (миграции 001–008, RLS, роль приложения); учебный контент (seed): курс «JavaScript с нуля» — 4 модуля, 12 уроков, 36 заданий всех 6 типов; 6 достижений, 3 мини-проекта; курсы и карта прогресса (B3); уроки и проверка заданий (B4); прогресс и завершение уроков (B5); проверка кода в песочнице (B6); XP, уровни, серия занятий, дневная цель и достижения — `GET /stats`, `GET /achievements` (B7) |
-| ⏳ Запланировано (B8–B10) | AI Mentor (B8), проекты и Code Arena (B9), деплой (B10) |
+| ✅ Реализовано (B0–B10, кроме деплоя на Render) | регистрация, вход, `GET`/`PATCH /auth/me` (JWT, bcrypt, rate limit), демо-аккаунт; `GET /health` (с проверкой БД, `503` при недоступной), единый формат ошибок, валидация запросов, CORS по allowlist; схема PostgreSQL (миграции 001–008, RLS, роль приложения); учебный контент (seed): курс «JavaScript с нуля» — 4 модуля, 12 уроков, 36 заданий всех 6 типов; 6 достижений, 3 мини-проекта; курсы и карта прогресса (B3); уроки и проверка заданий (B4); прогресс и завершение уроков (B5); проверка кода в песочнице (B6); XP, уровни, серия занятий, дневная цель и достижения — `GET /stats`, `GET /achievements` (B7); AI-наставник — подсказки, объяснения и чат, работает и без ключа Claude API в офлайн-режиме (B8 и после B10); мини-проекты и Code Arena (B9); helmet, `TRUST_PROXY`, smoke-скрипт, `render.yaml` (B10). На Supabase применены миграции 001–010 и seed |
+| ⏳ Осталось | создать сервис на Render, задать ключ Claude API, smoke против production |
 
  Порядок работ — [docs/PLAN.md](docs/PLAN.md), действующий контракт — [docs/API.md](docs/API.md).
 
@@ -70,7 +70,7 @@ tests/               интеграционные тесты
 
 ## Требования
 
-- Node.js **22.13+** (`engines` в `package.json`). Почему: `--env-file-if-exists` — с 22.9, `vm.constants.DONT_CONTEXTIFY` — с 22.8, `--permission` без пометки experimental — с 22.13; в dev/тестах песочница исполняет `runner.ts` встроенным удалением типов. Нижняя граница выведена по документации Node; **запуск проверен только на Node 25.2** — на Render выставить ту же версию и прогнать `tests/sandbox.test.ts` на Linux.
+- Node.js **22.18+** (`engines` в `package.json`). Почему: `--env-file-if-exists` — с 22.9, `vm.constants.DONT_CONTEXTIFY` — с 22.8, `--permission` без пометки experimental — с 22.13, а в dev/тестах песочница исполняет `runner.ts` встроенным удалением типов — в Node 22 без флага только с 22.18 (на 22.13 проверено в Docker: `SyntaxError`, все тесты песочницы падают). Production исполняет собранный `runner.js`. Проверено: Windows — Node 25.2, Linux (Docker) — Node 22.23.5 (на Render — та же, `render.yaml`).
 - npm
 - PostgreSQL — для запуска API (локальный сервер или Supabase). **Для тестов не нужен**: они поднимают PostgreSQL в WASM (PGlite).
 
@@ -160,7 +160,7 @@ $env:ALLOW_PRODUCTION_MIGRATE_DOWN = "yes"; npm run migrate:down; Remove-Item En
 | `JWT_EXPIRES_IN` | нет | `7d` | срок жизни токена: число + `s`/`m`/`h`/`d` (`15m`, `12h`, `7d`) |
 | `DEMO_USER_PASSWORD` | нет (только `npm run seed`) | — | пароль демо-аккаунта `demo@codequest.dev`, от 8 символов; пусто — аккаунт не создаётся |
 | `TRUST_PROXY` | в production — да | `0` (вне production) | число прокси перед API (Express `trust proxy`, 0–10): IP клиента для rate limit берётся из `X-Forwarded-For`. На Render — `1`. `true` не принимается: с ним клиент подделал бы IP заголовком |
-| `ANTHROPIC_API_KEY` | нет | — | ключ Claude API для AI-наставника (модель `claude-haiku-5-5`). Пусто — `/mentor/hint` отдаёт заранее написанные подсказки, `/mentor/explain` отвечает `503 MENTOR_UNAVAILABLE`. Ключ не логируется |
+| `ANTHROPIC_API_KEY` | нет | — | ключ Claude API для AI-наставника (модель `claude-haiku-5-5`). Пусто — наставник работает в офлайн-режиме (`source: "fallback"`): заранее написанные подсказки, разбор частых ошибок, теория урока. Ключ не логируется |
 
 **CORS:** разрешены только точные origins из `CORS_ORIGINS`, без `*` и без credentials (авторизация — Bearer-токен, не cookies). Origin пишется без пути, query, `#` и без `/` в конце — иначе приложение не стартует. Preview-домены Vercel автоматически **не** разрешаются.
 
@@ -263,18 +263,18 @@ DROP ROLE codequest_rls_probe;
 
 ## Деплой (Render)
 
-**Ещё не выполнялся.** Код к деплою готов (B10): `helmet`, `TRUST_PROXY`, `engines`, smoke-скрипт. Порядок:
+**Сервис на Render ещё не создан.** Код к деплою готов (B10): `helmet`, `TRUST_PROXY`, `engines`, smoke-скрипт, `render.yaml`. Порядок:
 
-1. **База (Supabase), с машины разработчика** — владельцем таблиц (`DATABASE_URL`, session pooler): `npm run migrate`, затем `npm run seed`. На момент B10 на Supabase применены 001–009; 010 (проекты и Arena) — ещё нет.
-2. **Render → Web Service** из этого репозитория: build — `npm ci && npm run build`, start — `npm start`, health check — `/health`, версия Node — 22.13+ (та же, что проверена; см. «Требования»).
-3. **Переменные на Render:** `NODE_ENV=production`, `APP_DATABASE_URL` (роль `codequest_api`, session pooler — у Render нет исходящего IPv6), `JWT_SECRET`, `CORS_ORIGINS` (точный домен Vercel), `TRUST_PROXY=1`, `ANTHROPIC_API_KEY` (необязательно). `DATABASE_URL` владельца на Render **не нужна**: миграции и seed выполняются отдельно (п. 1). Если используется Pre-Deploy Command `npm run migrate`, `DATABASE_URL` понадобится и там.
-4. **Проверка:** `npm run smoke -- https://<api>.onrender.com https://<frontend>.vercel.app` — health, CORS preflight (свой origin разрешён, чужой нет), регистрация, курс, решение кода, статистика, проекты, Arena, подсказка наставника. Скрипт создаёт пользователя `smoke-<время>@codequest.dev`; удалить: `delete from users where email like 'smoke-%@codequest.dev'` (владельцем БД).
+1. **База (Supabase), с машины разработчика** — владельцем таблиц (`DATABASE_URL`, session pooler): `npm run migrate`, затем `npm run seed`. На Supabase уже применены 001–010 и выполнен seed (2026-12-03).
+2. **Render → New → Blueprint** из этого репозитория: настройки берутся из [`render.yaml`](render.yaml) — build `npm ci && npm run build`, start `npm start`, health check `/health`, `NODE_VERSION` 22.23.5 (проверена на Linux в Docker), бесплатный план, регион Frankfurt. `JWT_SECRET` Render сгенерирует сам, `APP_DATABASE_URL`, `CORS_ORIGINS` и `ANTHROPIC_API_KEY` спросит при создании.
+3. **Переменные на Render:** `NODE_ENV=production`, `APP_DATABASE_URL` (роль `codequest_api`, session pooler — у Render нет исходящего IPv6), `JWT_SECRET`, `CORS_ORIGINS` (точный домен Vercel), `TRUST_PROXY=1`, `ANTHROPIC_API_KEY` (без него наставник работает в офлайн-режиме). `DATABASE_URL` владельца на Render **не нужна**: миграции и seed выполняются отдельно (п. 1). Если используется Pre-Deploy Command `npm run migrate`, `DATABASE_URL` понадобится и там.
+4. **Проверка:** `npm run smoke -- https://<api>.onrender.com https://<frontend>.vercel.app --require-ai` — health, CORS preflight (свой origin разрешён, чужой нет), регистрация, курс, решение кода, статистика, проекты, Arena, подсказка и чат наставника (`--require-ai` — шаг падает, если наставник отвечает не через Claude API: ключ не задан или не работает). Скрипт создаёт пользователя `smoke-<время>@codequest.dev`; удалить: `delete from users where email like 'smoke-%@codequest.dev'` (владельцем БД).
 5. Бесплатный инстанс Render засыпает после простоя — на время демо платный инстанс или внешний ping `/health` раз в 10 минут.
 
 ## Ограничения MVP
 
 - Один язык курсов — JavaScript (ТЗ: «один законченный курс JavaScript»).
 - **Песочница для кода (B6) — ограниченная, уровня MVP** (ТЗ допускает). Каждый запуск — отдельный процесс Node (`plugins/sandbox`): пустой env (нет секретов API), `--permission` (нет чтения/записи файлов, дочерних процессов, workers, addons), лимит памяти 64 МБ, общий лимит времени 2 с с принудительным kill, не больше 2 запусков одновременно и 20 в очереди. Внутри — `node:vm` с собственным глобальным объектом (`DONT_CONTEXTIFY`), без `require`, `process`, таймеров, `eval`. `vm` сам по себе не граница безопасности: защиту дают отдельный процесс и kill. Это не изоляция уровня контейнера (Judge0 / Piston / gVisor) — для публичного запуска после хакатона песочницу стоит вынести в отдельный сервис.
-- Песочница проверена тестами на Windows (Node 25.2); на Linux / Render — проверить при деплое (B10).
-- **AI-наставник (B8)** работает и без ключа Claude API: подсказки к заданиям тогда берутся из заранее написанных (по 3 на задание, `options.hints`), объяснение тем недоступно (`503`). Запрос к Claude — не дольше 15 с, 1 повтор; при сбое — та же заранее написанная подсказка. Лимит — 20 запросов в минуту на пользователя, в памяти процесса.
+- Песочница проверена тестами на Windows (Node 25.2) и на Linux (Docker, Node 22.23.5): все тесты проходят. На 0,1 CPU (бесплатный Render) одна проверка кода — 0,5–2,3 с, три одновременно — около 3 с; на платном инстансе — быстрее. На самом Render — smoke после деплоя.
+- **AI-наставник** отвечает всегда. С ключом Claude API — модель `claude-haiku-5-5`; без ключа или при сбое (запрос не дольше 15 с, 1 повтор) — офлайн-режим: заранее написанные подсказки (по 3 на задание), разбор частых ошибок JavaScript, простые проверки кода, абзац теории урока, словарь базовых тем. Офлайн-ответы проще ответов модели. История чата не хранится на сервере — её присылает клиент (до 10 реплик). Лимит — 20 запросов в минуту на пользователя, в памяти процесса.
 - Остальное, что не входит в MVP, — [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md#21-mvp-и-этапы-развития-тз-8-10).

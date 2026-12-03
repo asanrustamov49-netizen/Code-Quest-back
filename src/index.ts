@@ -27,7 +27,7 @@ async function main(): Promise<void> {
     trustProxy: env.TRUST_PROXY,
     ...(env.ANTHROPIC_API_KEY ? { ai: createAi({ apiKey: env.ANTHROPIC_API_KEY }) } : {}),
   });
-  logger.info(env.ANTHROPIC_API_KEY ? "AI Mentor: Claude API подключён" : "AI Mentor: без ANTHROPIC_API_KEY — только заранее написанные подсказки");
+  logger.info(env.ANTHROPIC_API_KEY ? "AI Mentor: Claude API подключён" : "AI Mentor: без ANTHROPIC_API_KEY — офлайн-режим (заранее написанные подсказки, разбор ошибок, теория урока)");
 
   const server = app.listen(env.PORT, (error?: Error) => {
     if (error) {

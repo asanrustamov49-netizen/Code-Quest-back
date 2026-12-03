@@ -1,0 +1,35 @@
+# Render Blueprint: API CodeQuest (Render → New → Blueprint → этот репозиторий).
+# Секреты (sync: false) Render спросит при первом создании — в этот файл их не писать.
+# Миграции и seed сюда не входят: preDeployCommand на бесплатном плане недоступен,
+# они выполняются отдельно владельцем БД (README, «Деплой»).
+services:
+  - type: web
+    name: codequest-api
+    runtime: node
+    plan: free
+    region: frankfurt
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    autoDeployTrigger: commit
+    envVars:
+      - key: NODE_VERSION
+        value: 22.23.5
+      - key: NODE_ENV
+        value: production
+      # За прокси Render — один хоп: IP клиента для rate limit из X-Forwarded-For.
+      - key: TRUST_PROXY
+        value: "1"
+      - key: JWT_EXPIRES_IN
+        value: 7d
+      - key: JWT_SECRET
+        generateValue: true
+      # Строка роли codequest_api (session pooler Supabase), не владельца БД.
+      - key: APP_DATABASE_URL
+        sync: false
+      # Точный адрес фронтенда, например https://codequest.vercel.app (несколько — через запятую).
+      - key: CORS_ORIGINS
+        sync: false
+      # Ключ Claude API для AI-наставника. Без него наставник работает в офлайн-режиме.
+      - key: ANTHROPIC_API_KEY
+        sync: false

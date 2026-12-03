@@ -38,9 +38,17 @@ describe("npm run smoke", () => {
       "GET /lessons/:id → submit кода → passed",
       "GET /stats",
       "GET /progress, /achievements, /projects, /arena",
-      "POST /mentor/hint",
+      "POST /mentor/hint, /mentor/chat",
     ]);
-    expect(steps.find((s) => s.name === "POST /mentor/hint")?.detail).toContain("fallback");
+    expect(steps.find((s) => s.name.startsWith("POST /mentor"))?.detail).toContain("fallback");
+  });
+
+  it("--require-ai: наставник в офлайн-режиме — шаг падает (ключ Claude API не работает)", async () => {
+    const steps = await runSmoke(url, undefined, { requireAi: true });
+
+    const mentor = steps.find((s) => s.name.startsWith("POST /mentor"));
+    expect(mentor).toMatchObject({ ok: false });
+    expect(mentor?.detail).toMatch(/ANTHROPIC_API_KEY/);
   });
 
   it("недоступный API — шаг health падает, а не весь скрипт", async () => {

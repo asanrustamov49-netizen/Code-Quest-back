@@ -1,10 +1,11 @@
 /**
  * Smoke-проверка развёрнутого API (B10): основной путь ученика по HTTP.
  *
- *   npm run smoke -- https://codequest-api.onrender.com [https://codequest.vercel.app]
+ *   npm run smoke -- https://codequest-api.onrender.com [https://codequest.vercel.app] [--require-ai]
  *
  * Второй аргумент (необязательно) — origin фронтенда: проверяется CORS preflight для него
- * и для чужого origin. Скрипт создаёт пользователя `smoke-<время>@codequest.dev` — API не
+ * и для чужого origin. `--require-ai` — шаг наставника падает, если ответ не от Claude API
+ * (офлайн-режим): так проверяется, что ANTHROPIC_API_KEY на сервере задан и работает. Скрипт создаёт пользователя `smoke-<время>@codequest.dev` — API не
  * умеет удалять пользователей, поэтому после проверки его можно удалить SQL-запросом владельцем БД:
  *   delete from users where email like 'smoke-%@codequest.dev';
  * Нужен засеянный курс (`npm run seed`): эталонное решение берётся из `seeds/course-js.ts`.
@@ -17,7 +18,12 @@ type Json = { data?: any; error?: { code: string; message: string } };
 
 const FOREIGN_ORIGIN = "https://example.com";
 
-export async function runSmoke(baseUrl: string, frontendOrigin?: string): Promise<SmokeStep[]> {
+export type SmokeOptions = {
+  /** Наставник должен отвечать через Claude API (`source: "ai"`), а не в офлайн-режиме. */
+  requireAi?: boolean;
+};
+
+export async function runSmoke(baseUrl: string, frontendOrigin?: string, options: SmokeOptions = {}): Promise<SmokeStep[]> {
   const base = baseUrl.replace(/\/+$/, "");
   const steps: SmokeStep[] = [];
   let token = "";
@@ -126,11 +132,17 @@ export async function runSmoke(baseUrl: string, frontendOrigin?: string): Promis
     return counts.join(", ");
   });
 
-  await step("POST /mentor/hint", async () => {
+  await step("POST /mentor/hint, /mentor/chat", async () => {
     const lesson = await call("GET", `/lessons/${lessonId}`);
-    const res = await call("POST", "/mentor/hint", { exerciseId: lesson.json.data.exercises[0].id });
-    expectStatus(res, 200);
-    return `source: ${res.json.data.source}, уровень ${res.json.data.level}`;
+    const hint = await call("POST", "/mentor/hint", { exerciseId: lesson.json.data.exercises[0].id });
+    expectStatus(hint, 200);
+    const chat = await call("POST", "/mentor/chat", { message: "Что такое переменная?", lessonId });
+    expectStatus(chat, 200);
+    const sources = [hint.json.data.source, chat.json.data.source];
+    if (options.requireAi && sources.some((s) => s !== "ai")) {
+      throw new Error(`наставник в офлайн-режиме (source: ${sources.join(", ")}) — проверьте ANTHROPIC_API_KEY на сервере и логи «AI Mentor»`);
+    }
+    return `hint source: ${sources[0]}, уровень ${hint.json.data.level}; chat source: ${sources[1]}`;
   });
 
   return steps;
@@ -145,12 +157,14 @@ async function preflight(base: string, origin: string): Promise<string | null> {
 }
 
 if (require.main === module) {
-  const [url = process.env.SMOKE_URL, origin] = process.argv.slice(2);
+  const args = process.argv.slice(2);
+  const requireAi = args.includes("--require-ai");
+  const [url = process.env.SMOKE_URL, origin] = args.filter((a) => a !== "--require-ai");
   if (!url) {
-    console.error("Укажите адрес API: npm run smoke -- https://<api> [https://<frontend>]");
+    console.error("Укажите адрес API: npm run smoke -- https://<api> [https://<frontend>] [--require-ai]");
     process.exit(2);
   }
-  runSmoke(url, origin).then(
+  runSmoke(url, origin, { requireAi }).then(
     (steps) => {
       for (const s of steps) console.log(`${s.ok ? "✓" : "✗"} ${s.name} — ${s.detail}`);
       process.exit(steps.every((s) => s.ok) ? 0 : 1);

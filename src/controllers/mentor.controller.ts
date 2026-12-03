@@ -1,6 +1,6 @@
 import type { RequestHandler } from "express";
 import { getAuthUser } from "../middlewares/auth";
-import type { ExplainBody, HintBody } from "../schemas/mentor.schema";
+import type { ChatBody, ExplainBody, HintBody } from "../schemas/mentor.schema";
 import type { MentorService } from "../services/mentor.service";
 
 export function createMentorController(service: MentorService) {
@@ -12,5 +12,9 @@ export function createMentorController(service: MentorService) {
     res.json({ data: await service.explain(getAuthUser(req).id, req.body as ExplainBody) });
   };
 
-  return { hint, explain };
+  const chat: RequestHandler = async (req, res) => {
+    res.json({ data: await service.chat(getAuthUser(req).id, req.body as ChatBody) });
+  };
+
+  return { hint, explain, chat };
 }

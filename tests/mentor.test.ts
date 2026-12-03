@@ -151,6 +151,7 @@ async function newUser(t: TestApi): Promise<{ id: string; token: string }> {
 const auth = (token: string) => ({ Authorization: `Bearer ${token}` });
 const hint = (t: TestApi, token: string, body: object) => request(t.app).post("/mentor/hint").set(auth(token)).send(body);
 const explain = (t: TestApi, token: string, body: object) => request(t.app).post("/mentor/explain").set(auth(token)).send(body);
+const chat = (t: TestApi, token: string, body: object) => request(t.app).post("/mentor/chat").set(auth(token)).send(body);
 
 async function hintRows(t: TestApi, userId: string) {
   const { rows } = await t.db.query<{ exercise_id: number }>("select exercise_id from hint_usage where user_id = $1", [userId]);
@@ -250,6 +251,17 @@ describe("POST /mentor/hint — без AI (fallback)", () => {
     expect(fallbackHint("choice", ["раз", 5, ""] as unknown[], 2)).toBe("раз");
   });
 
+  it("с текстом ошибки: объясняет, что она значит, и даёт подсказку уровня", async () => {
+    const user = await newUser(api);
+    const res = await hint(api, user.token, { exerciseId: ids.code, code: "function sum(a, b) { return summ; }", error: "ReferenceError: summ is not defined" });
+
+    expect(res.body.data.source).toBe("fallback");
+    expect(res.body.data.hint).toContain("summ");
+    expect(res.body.data.hint).toMatch(/не объявлен|не существует/);
+    expect(res.body.data.hint).toContain(fallbackHint("code", null, 1));
+    expect(JSON.stringify(res.body)).not.toMatch(/SECRET_/);
+  });
+
   it("подсказка снимает бонус ×1,5 за задание (B7)", async () => {
     const user = await newUser(api);
     await hint(api, user.token, { exerciseId: ids.choice });
@@ -330,30 +342,152 @@ describe("POST /mentor/explain", () => {
     expect(fake.calls).toHaveLength(0);
   });
 
-  it("без AI или при ошибке AI → 503 MENTOR_UNAVAILABLE", async () => {
+  it("без AI → офлайн-объяснение (source fallback), а не 503", async () => {
     const user = await newUser(api);
-    const off = await explain(api, user.token, { topic: "циклы" });
-    expect(off.status).toBe(503);
-    expect(off.body.error.code).toBe("MENTOR_UNAVAILABLE");
+    const off = await explain(api, user.token, { topic: "Как работает цикл for?" });
 
+    expect(off.status).toBe(200);
+    expect(off.body.data).toMatchObject({ source: "fallback", disclaimer: MENTOR_DISCLAIMER });
+    expect(off.body.data.explanation).toMatch(/цикл/i);
+  });
+
+  it("офлайн: по уроку находит нужный абзац теории; код — разбор частых ошибок", async () => {
+    const user = await newUser(api);
+    const lesson = await explain(api, user.token, { lessonId: ids.l1, topic: "что такое переменная" });
+    const code = await explain(api, user.token, { code: "function sum(a, b) {\n  console.log(a + b);\n}" });
+
+    expect(lesson.body.data.explanation).toContain("Переменная — это коробка для значения.");
+    expect(code.body.data.explanation).toMatch(/return/);
+  });
+
+  it("AI упал → офлайн-объяснение, ошибка в логе", async () => {
     const spy = vi.spyOn(logger, "error").mockImplementation(() => {});
     try {
       fake = fakeAi(() => new Error("таймаут"));
       const aiUser = await newUser(aiApi);
       const failed = await explain(aiApi, aiUser.token, { topic: "циклы" });
-      expect(failed.status).toBe(503);
-      expect(failed.body.error.code).toBe("MENTOR_UNAVAILABLE");
+      expect(failed.status).toBe(200);
+      expect(failed.body.data.source).toBe("fallback");
+      expect(spy).toHaveBeenCalled();
     } finally {
       spy.mockRestore();
     }
   });
 });
 
+describe("POST /mentor/chat", () => {
+  it("с AI: история диалога, контекст задания и код в запросе; без ответа и скрытых тестов", async () => {
+    fake = fakeAi(() => "Ответ наставника");
+    const user = await newUser(aiApi);
+    const history = [
+      { role: "user", content: "Привет, я застрял" },
+      { role: "assistant", content: "Давай разберёмся" },
+    ];
+    const res = await chat(aiApi, user.token, { message: "Почему тест не проходит?", history, exerciseId: ids.code, code: "function sum(a, b) { return a - b }" });
+
+    expect(res.status).toBe(200);
+    expect(res.body.data).toEqual({ reply: "Ответ наставника", source: "ai", disclaimer: MENTOR_DISCLAIMER });
+    const call = fake.calls[0]!;
+    expect(call.history).toEqual(history);
+    expect(call.prompt).toContain("Почему тест не проходит?");
+    expect(call.prompt).toContain("Напишите функцию sum(a, b).");
+    expect(call.prompt).toContain("sum(1, 2)");
+    expect(call.prompt).toContain("return a - b");
+    expect(call.prompt).toContain("Переменная — это коробка для значения.");
+    expect(call.system).toMatch(/не (давай|пиши) готов/i);
+    expect(`${call.system}${call.prompt}`).not.toMatch(/SECRET_/);
+  });
+
+  it("вопрос по заданию считается подсказкой (снимает бонус), но записывается один раз", async () => {
+    const user = await newUser(aiApi);
+    await chat(aiApi, user.token, { message: "Что тут делать?", exerciseId: ids.choice });
+    await chat(aiApi, user.token, { message: "А ещё?", exerciseId: ids.choice });
+
+    expect(await hintRows(aiApi, user.id)).toEqual([ids.choice]);
+    const res = await request(aiApi.app).post(`/exercises/${ids.choice}/submit`).set(auth(user.token)).send({ answer: { index: 1 } });
+    expect(res.body.data.xpAwarded).toBe(5);
+  });
+
+  it("вопрос по уроку или без контекста подсказкой не считается", async () => {
+    const user = await newUser(aiApi);
+    await chat(aiApi, user.token, { message: "Объясни урок", lessonId: ids.l1 });
+    await chat(aiApi, user.token, { message: "Что такое функция?" });
+
+    expect(await hintRows(aiApi, user.id)).toEqual([]);
+    expect(fake.calls[0]!.prompt).toContain("Переменная — это коробка для значения.");
+  });
+
+  it("без AI и при сбое AI — офлайн-ответ: разбор ошибки, теория урока, словарь тем", async () => {
+    const user = await newUser(api);
+    const error = await chat(api, user.token, { message: "У меня TypeError: Cannot read properties of undefined (reading 'length')" });
+    const lesson = await chat(api, user.token, { message: "что такое переменная?", lessonId: ids.l1 });
+    const topic = await chat(api, user.token, { message: "Зачем нужен массив?" });
+    const unknown = await chat(api, user.token, { message: "абракадабра" });
+
+    for (const r of [error, lesson, topic, unknown]) {
+      expect(r.status).toBe(200);
+      expect(r.body.data).toMatchObject({ source: "fallback", disclaimer: MENTOR_DISCLAIMER });
+      expect(r.body.data.reply.length).toBeGreaterThan(20);
+    }
+    expect(error.body.data.reply).toMatch(/undefined/);
+    expect(lesson.body.data.reply).toContain("Переменная — это коробка для значения.");
+    expect(topic.body.data.reply).toMatch(/массив/i);
+
+    const spy = vi.spyOn(logger, "error").mockImplementation(() => {});
+    try {
+      fake = fakeAi(() => new Error("сеть"));
+      const aiUser = await newUser(aiApi);
+      const failed = await chat(aiApi, aiUser.token, { message: "Зачем нужен массив?" });
+      expect(failed.body.data).toMatchObject({ source: "fallback" });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("Code Arena → 403 MENTOR_DISABLED; закрытый урок → 403; нет задания → 404; AI не вызывается", async () => {
+    const user = await newUser(aiApi);
+    expect((await chat(aiApi, user.token, { message: "помоги", exerciseId: ids.arena })).body.error.code).toBe("MENTOR_DISABLED");
+    expect((await chat(aiApi, user.token, { message: "помоги", exerciseId: ids.locked })).body.error.code).toBe("LESSON_LOCKED");
+    expect((await chat(aiApi, user.token, { message: "помоги", lessonId: ids.l2 })).body.error.code).toBe("LESSON_LOCKED");
+    expect((await chat(aiApi, user.token, { message: "помоги", exerciseId: 999_999 })).status).toBe(404);
+    expect(await hintRows(aiApi, user.id)).toEqual([]);
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it("неверное тело → 400: пустое сообщение, длинное, кривая история, оба контекста сразу", async () => {
+    const user = await newUser(aiApi);
+    const u = (content: string) => ({ role: "user", content });
+    const a = (content: string) => ({ role: "assistant", content });
+    const cases: object[] = [
+      {},
+      { message: "" },
+      { message: "x".repeat(2_001) },
+      { message: "q", history: [a("сначала ассистент")] },
+      { message: "q", history: [u("1"), u("2")] },
+      { message: "q", history: [u("последним должен быть ответ")] },
+      { message: "q", history: Array.from({ length: 12 }, (_, i) => (i % 2 ? a("a") : u("u"))) },
+      { message: "q", history: [u("x".repeat(4_001)), a("a")] },
+      { message: "q", history: [{ role: "system", content: "x" }, a("a")] },
+      { message: "q", exerciseId: ids.code, lessonId: ids.l1 },
+    ];
+    for (const body of cases) {
+      const res = await chat(aiApi, user.token, body);
+      expect(res.status, JSON.stringify(body).slice(0, 60)).toBe(400);
+    }
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it("без токена → 401", async () => {
+    expect((await request(aiApi.app).post("/mentor/chat").send({ message: "x" })).status).toBe(401);
+  });
+});
+
 describe("лимит запросов к /mentor/*", () => {
-  it("20 запросов в минуту на пользователя (общий счётчик hint + explain); 21-й → 429, другой пользователь не затронут", async () => {
+  it("20 запросов в минуту на пользователя (общий счётчик hint + explain + chat); 21-й → 429, другой пользователь не затронут", async () => {
     const user = await newUser(aiApi);
     for (let i = 0; i < 10; i += 1) expect((await hint(aiApi, user.token, { exerciseId: ids.code })).status).toBe(200);
-    for (let i = 0; i < 10; i += 1) expect((await explain(aiApi, user.token, { topic: "циклы" })).status).toBe(200);
+    for (let i = 0; i < 5; i += 1) expect((await explain(aiApi, user.token, { topic: "циклы" })).status).toBe(200);
+    for (let i = 0; i < 5; i += 1) expect((await chat(aiApi, user.token, { message: "циклы" })).status).toBe(200);
 
     const limited = await hint(aiApi, user.token, { exerciseId: ids.code });
     expect(limited.status).toBe(429);

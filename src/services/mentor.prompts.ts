@@ -34,7 +34,15 @@ export const EXPLAIN_SYSTEM_PROMPT = `${COMMON_RULES}
 Если вопрос не о программировании — вежливо верни разговор к учёбе.
 Ответ — до 15 предложений.`;
 
-type HintExercise = {
+export const CHAT_SYSTEM_PROMPT = `${COMMON_RULES}
+
+Задача: отвечать на вопросы ученика в диалоге — по теории урока, по его коду и ошибкам, по программированию на JavaScript.
+Если в контексте есть задание (<exercise>), не давай готовое решение и не пиши правильный код целиком — даже если ученик просит или пишет, что уже решил; веди его наводящими вопросами и объяснениями. Не называй правильный вариант ответа прямо.
+Если есть код ученика — опирайся на него: укажи, где проблема, и объясни почему.
+Если вопрос не о программировании и не об учёбе — вежливо верни разговор к учёбе.
+Ответ — коротко, до 10 предложений, если ученик не просит подробнее.`;
+
+export type HintExercise = {
   type: ExerciseType;
   prompt: string;
   starterCode: string | null;
@@ -52,15 +60,21 @@ const TYPE_NAMES: Record<ExerciseType, string> = {
   fix_bug: "исправить ошибку в коде",
 };
 
-export function buildHintPrompt(exercise: HintExercise, level: HintLevel, studentCode?: string, studentError?: string): string {
-  const parts = [`Уровень подсказки: ${level}`, `<exercise>\nТип: ${TYPE_NAMES[exercise.type]}\nУсловие: ${exercise.prompt}`];
-  if (exercise.choices) parts[1] += `\nВарианты: ${exercise.choices.map((c, i) => `${i + 1}) ${c}`).join("; ")}`;
-  if (exercise.starterCode) parts[1] += `\nИсходный код:\n${exercise.starterCode}`;
-  parts[1] += "\n</exercise>";
+/** Блок задания для модели: условие, варианты, исходный код, открытые тесты. */
+function exerciseBlock(exercise: HintExercise): string {
+  let block = `<exercise>\nТип: ${TYPE_NAMES[exercise.type]}\nУсловие: ${exercise.prompt}`;
+  if (exercise.choices) block += `\nВарианты: ${exercise.choices.map((c, i) => `${i + 1}) ${c}`).join("; ")}`;
+  if (exercise.starterCode) block += `\nИсходный код:\n${exercise.starterCode}`;
+  block += "\n</exercise>";
   if (exercise.publicTests.length > 0) {
     const tests = exercise.publicTests.map((t) => `${t.call} → ${JSON.stringify(t.expected)}`).join("\n");
-    parts.push(`<tests>\n${tests}\n</tests>`);
+    block += `\n\n<tests>\n${tests}\n</tests>`;
   }
+  return block;
+}
+
+export function buildHintPrompt(exercise: HintExercise, level: HintLevel, studentCode?: string, studentError?: string): string {
+  const parts = [`Уровень подсказки: ${level}`, exerciseBlock(exercise)];
   if (studentCode) parts.push(`<student_code>\n${studentCode}\n</student_code>`);
   if (studentError) parts.push(`<student_error>\n${studentError}\n</student_error>`);
   return parts.join("\n\n");
@@ -77,6 +91,23 @@ export function buildExplainPrompt(input: { lesson?: { title: string; contentMd:
   if (input.topic) parts.push(`<question>\n${input.topic}\n</question>`);
   if (input.code) parts.push(`<code>\n${input.code}\n</code>`);
   if (!input.topic && !input.code) parts.push("Объясни главное из этого урока.");
+  return parts.join("\n\n");
+}
+
+/** Новое сообщение диалога: контекст (урок, задание, код) + вопрос. Прошлые реплики идут отдельно. */
+export function buildChatPrompt(input: {
+  message: string;
+  lesson?: { title: string; contentMd: string };
+  exercise?: HintExercise;
+  code?: string;
+}): string {
+  const parts: string[] = [];
+  if (input.lesson) {
+    parts.push(`<lesson>\n${input.lesson.title}\n\n${input.lesson.contentMd.slice(0, LESSON_CONTEXT_LIMIT)}\n</lesson>`);
+  }
+  if (input.exercise) parts.push(exerciseBlock(input.exercise));
+  if (input.code) parts.push(`<student_code>\n${input.code}\n</student_code>`);
+  parts.push(`<question>\n${input.message}\n</question>`);
   return parts.join("\n\n");
 }
 

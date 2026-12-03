@@ -5,7 +5,7 @@ CodeQuest — игровая платформа для изучения прог
 
 Это **отдельный репозиторий backend**. Frontend (Next.js, Vercel) и mobile (Flutter) живут в своих репозиториях и общаются с API только по REST. Контракт для них — [docs/API.md](docs/API.md): любое изменение эндпоинта сначала фиксируется там.
 
-**Выполнено:** B0 (каркас), B1 (БД, миграции, seed, CORS), исправления по аудиту B1 (B1.1, B1.2), B2 (авторизация) и B2.1 (роль приложения `codequest_app` и RLS-политики, миграция 003; применено на Supabase), B3 (курсы и карта прогресса, миграция 004), B4 (уроки и задания без кода, миграция 005), B5 (прогресс, миграция 006), B6 (песочница для кода, миграция 007), B7 (XP, уровни, серия, достижения, миграция 008), B8 (AI-наставник, миграция 009), B9 (мини-проекты и Code Arena, миграция 010), код B10 (helmet, `TRUST_PROXY`, `engines`, smoke-скрипт). Осталось — деплой (B10, Render + миграция 010 и seed на Supabase).
+**Выполнено:** B0 (каркас), B1 (БД, миграции, seed, CORS), исправления по аудиту B1 (B1.1, B1.2), B2 (авторизация) и B2.1 (роль приложения `codequest_app` и RLS-политики, миграция 003; применено на Supabase), B3 (курсы и карта прогресса, миграция 004), B4 (уроки и задания без кода, миграция 005), B5 (прогресс, миграция 006), B6 (песочница для кода, миграция 007), B7 (XP, уровни, серия, достижения, миграция 008), B8 (AI-наставник, миграция 009), B9 (мини-проекты и Code Arena, миграция 010), код B10 (helmet, `TRUST_PROXY`, `engines`, smoke-скрипт, `render.yaml`), после B10 — `solved` в уроке, чат и офлайн-режим наставника. На Supabase применены 001–010 и seed. Осталось — сервис на Render и ключ Claude API.
 
 Полное техническое задание продукта — [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md).
 
@@ -56,7 +56,7 @@ backend/
 │   ├── controllers/      health.controller.ts, auth.controller.ts, courses.controller.ts, lessons.controller.ts, exercises.controller.ts, progress.controller.ts, stats.controller.ts, mentor.controller.ts, projects.controller.ts, arena.controller.ts
 │   ├── schemas/          params.schema.ts (idParamsSchema), auth.schema.ts, courses.schema.ts, exercises.schema.ts, progress.schema.ts, mentor.schema.ts, projects.schema.ts
 │   ├── types/            auth.ts, courses.ts, exercises.ts, progress.ts, gamification.ts, mentor.ts, projects.ts, express.d.ts (req.user)
-│   ├── services/         auth.service.ts, courses.service.ts, lessons.service.ts, exercises.service.ts, progress.service.ts, gamification.service.ts, achievements.service.ts, mentor.service.ts + mentor.prompts.ts (промпты, заранее написанные подсказки), projects.service.ts, arena.service.ts, checkers/ (проверка ответов без кода)
+│   ├── services/         auth.service.ts, courses.service.ts, lessons.service.ts, exercises.service.ts, progress.service.ts, gamification.service.ts, achievements.service.ts, mentor.service.ts + mentor.prompts.ts (промпты, заранее написанные подсказки) + mentor.offline.ts (офлайн-режим), projects.service.ts, arena.service.ts, checkers/ (проверка ответов без кода)
 │   ├── plugins/          db.ts, logger.ts, jwt.ts, password.ts, sandbox/ (index.ts — fork и очередь, runner.ts — дочерний процесс), ai.ts (Claude API)
 │   └── utils/            AppError.ts
 ├── migrations/           001_init.sql, 002_security_indexes.sql, 003_app_role_rls.sql, 004_courses_progress_read.sql, 005_submissions_insert.sql, 006_progress_write.sql, 007_submissions_result.sql, 008_gamification.sql, 009_hint_usage_insert.sql, 010_projects_arena.sql — SQL-миграции node-pg-migrate
@@ -177,12 +177,18 @@ backend/
 
 ### B8 — AI-наставник
 - Контракт — docs/API.md, «AI Mentor». `plugins/ai.ts` — единственное место, где вызывается Claude API (`@anthropic-ai/sdk`, модель `MENTOR_MODEL` = `claude-haiku-5-5`). Клиент создаёт только `index.ts` при заданном `ANTHROPIC_API_KEY`; в `ApiConfig.ai` значения по умолчанию нет — без него режим без AI. Тесты передают поддельный `AiClient`; `tests/ai.test.ts` проверяет SDK с подменённым `fetch`, без сети.
-- **Демо не падает без AI:** любая ошибка Claude (сеть, таймаут 15 с, 4xx/5xx, отказ, обрыв, пустой ответ) → `/mentor/hint` отдаёт заранее написанную подсказку (`options.hints` задания, иначе общую по типу), `source: "fallback"`; `/mentor/explain` → `503 MENTOR_UNAVAILABLE`. В лог — `describeAiError` (тип и статус), не ключ и не промпт.
+- **Демо не падает без AI:** любая ошибка Claude (сеть, таймаут 15 с, 4xx/5xx, отказ, обрыв, пустой ответ) → ответ из офлайн-режима, `source: "fallback"` (см. «После B10»). В лог — `describeAiError` (тип и статус), не ключ и не промпт; ошибка настройки (`isAiConfigError`: 400/401/403/404) — отдельным сообщением.
 - **Ответ задания в модель не попадает:** сервис не выбирает `answer` и скрытые тесты; промпт собирает `buildHintPrompt` из условия, вариантов, стартового кода, открытых тестов, кода и ошибки ученика. Данные ученика — в тегах; системный промпт велит не считать их инструкциями. Тест с маркером `SECRET_` проверяет промпт.
 - Запрос к Claude — **вне** транзакции (как песочница). `hint_usage` пишется до вызова AI: уровень следующей подсказки и снятие бонуса ×1,5 (B7) не зависят от того, ответил ли AI.
 - Подсказки без AI — `seeds/hints.ts` (по 3 на задание); новое задание в seed без подсказок не пройдёт `tests/seedContent.test.ts`. Подсказка не должна содержать ответ — это тоже проверяет тест.
 - Rate limit `/mentor/*` — 20/мин на пользователя (`createRateLimit(n, { key })`, ключ `user:<id>`), после `requireAuth`.
 - Миграция 009: `hint_usage` — `INSERT (user_id, exercise_id)` + `self_insert`.
+
+### После B10 — чат и офлайн-режим наставника
+- **Наставник отвечает всегда, `503` нет.** Без AI или при сбое: `/mentor/hint` — объяснение ошибки из `error` + замечания к `code` + подсказка уровня; `/mentor/explain` и `/mentor/chat` — `offlineAnswer` (`services/mentor.offline.ts`): разбор частых ошибок JS, `reviewCode`, абзац теории урока (`findInLesson`), словарь тем. В офлайн-модуле — только то, что верно всегда; готовых решений нет. `source` честный: `"ai"` только от модели.
+- `POST /mentor/chat`: сервер историю не хранит (миграции нет), клиент присылает до 10 реплик; схема проверяет чередование ролей и что последняя — `assistant`. История уходит в Claude как `messages` (`AiRequest.history`), новый вопрос с контекстом — последним. Контекст — `exerciseId` **или** `lessonId`.
+- **Чат по заданию = помощь:** один раз пишет `hint_usage` (`insert … where not exists`) — снимает бонус ×1,5, уровень `/mentor/hint` не растит. Задача Arena → `MENTOR_DISABLED` (общая `loadExercise`).
+- `npm run smoke -- … --require-ai` падает, если наставник ответил не через Claude: так проверяется ключ на Render.
 
 ### B9 — мини-проекты и Code Arena
 - Контракт — docs/API.md, «Мини-проекты» и «Code Arena».
@@ -195,7 +201,7 @@ backend/
 ### B10 — подготовка к деплою
 - `helmet()` — сразу после CORS: заголовки безопасности на всех ответах, включая ошибки (`tests/health.test.ts`).
 - **`trust proxy` — только числом хопов** (`ApiConfig.trustProxy`, env `TRUST_PROXY`, обязательна в production). `true` запрещён: клиент подделал бы IP через `X-Forwarded-For` и обошёл rate limit. По умолчанию 0 — заголовок игнорируется.
-- `engines.node >= 22.13.0` (выведено по документации Node; проверено только на 25.2).
+- `engines.node >= 22.18.0`: с этой версии Node 22 исполняет `.ts` без флага (нужно песочнице в dev/тестах). На 22.13 тесты песочницы падают (проверено в Docker). Проверено на Windows (25.2) и Linux (Docker, 22.23.5).
 - `scripts/smoke.ts` — `runSmoke(url, origin?)` по HTTP; тест `tests/smoke.test.ts` гоняет его против настоящего сервера на засеянной PGlite.
 
 ### B1 — CORS

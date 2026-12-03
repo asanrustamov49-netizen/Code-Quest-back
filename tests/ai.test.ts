@@ -54,6 +54,19 @@ describe("plugins/ai (createAi)", () => {
     for (const key of ["temperature", "top_p", "top_k", "thinking"]) expect(call!.body, key).not.toHaveProperty(key);
   });
 
+  it("история диалога уходит предыдущими сообщениями, новый вопрос — последним", async () => {
+    const fake = fakeFetch(200, message([{ type: "text", text: "ок" }]));
+    const ai = createAi({ apiKey: "test-key", fetch: fake.fn });
+    const history = [
+      { role: "user" as const, content: "вопрос 1" },
+      { role: "assistant" as const, content: "ответ 1" },
+    ];
+
+    await ai.complete({ system: "правила", prompt: "вопрос 2", history });
+
+    expect(fake.calls[0]!.body.messages).toEqual([...history, { role: "user", content: "вопрос 2" }]);
+  });
+
   it("отказ модели, обрыв по max_tokens и пустой текст → ошибка (сервис покажет запасную подсказку)", async () => {
     const cases = [
       message([], "refusal"),
