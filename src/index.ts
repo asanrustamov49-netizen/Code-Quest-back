@@ -1,6 +1,6 @@
 import { parseEnv } from "./config/env";
 import { createApi } from "./createApi";
-import { createAi } from "./plugins/ai";
+import { buildMentorAi } from "./plugins/aiProviders";
 import { checkDbConnection, createDb } from "./plugins/db";
 import { logger } from "./plugins/logger";
 
@@ -20,14 +20,25 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
+  const mentor = buildMentorAi({
+    groqApiKey: env.GROQ_API_KEY,
+    geminiApiKey: env.GEMINI_API_KEY,
+    anthropicApiKey: env.ANTHROPIC_API_KEY,
+    groqModel: env.GROQ_MODEL,
+    geminiModel: env.GEMINI_MODEL,
+  });
   const app = createApi({
     corsOrigins: env.CORS_ORIGINS,
     db,
     auth: { jwtSecret: env.JWT_SECRET, jwtExpiresIn: env.JWT_EXPIRES_IN },
     trustProxy: env.TRUST_PROXY,
-    ...(env.ANTHROPIC_API_KEY ? { ai: createAi({ apiKey: env.ANTHROPIC_API_KEY }) } : {}),
+    ...(mentor.ai ? { ai: mentor.ai } : {}),
   });
-  logger.info(env.ANTHROPIC_API_KEY ? "AI Mentor: Claude API подключён" : "AI Mentor: без ANTHROPIC_API_KEY — офлайн-режим (заранее написанные подсказки, разбор ошибок, теория урока)");
+  logger.info(
+    mentor.providers.length > 0
+      ? `AI Mentor: провайдеры по порядку — ${mentor.providers.join(" → ")} → офлайн-режим`
+      : "AI Mentor: ключей AI нет — офлайн-режим (заранее написанные подсказки, разбор ошибок, теория урока)",
+  );
 
   const server = app.listen(env.PORT, (error?: Error) => {
     if (error) {

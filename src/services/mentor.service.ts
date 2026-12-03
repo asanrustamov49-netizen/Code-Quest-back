@@ -1,5 +1,5 @@
 import type { PoolClient } from "pg";
-import { describeAiError, isAiConfigError, type AiClient, type AiRequest } from "../plugins/ai";
+import { describeAiError, type AiClient, type AiRequest } from "../plugins/ai";
 import type { Db } from "../plugins/db";
 import { logger } from "../plugins/logger";
 import type { ChatBody, ExplainBody, HintBody } from "../schemas/mentor.schema";
@@ -93,11 +93,8 @@ export function createMentorService(db: Db, ai: AiClient | undefined) {
       logger.error("AI Mentor: AI вернул пустой ответ", { endpoint });
       return null;
     } catch (error) {
-      // Ошибка настройки (ключ, модель) не пройдёт сама — пишем отдельным сообщением, чтобы её заметили.
-      const message = isAiConfigError(error)
-        ? "AI Mentor: Claude API отклонил запрос — проверьте ANTHROPIC_API_KEY и модель; пока работает офлайн-режим"
-        : "AI Mentor: AI не ответил";
-      logger.error(message, { endpoint, ...describeAiError(error) });
+      // Подробности по каждому провайдеру пишет цепочка (plugins/aiProviders.ts); здесь — итог.
+      logger.error("AI Mentor: AI не ответил — ответ из офлайн-режима", { endpoint, ...describeAiError(error) });
       return null;
     }
   }

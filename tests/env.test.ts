@@ -221,3 +221,13 @@ describe("ANTHROPIC_API_KEY (B8)", () => {
     expect(parseEnv(envWith({ ANTHROPIC_API_KEY: "sk-ant-test" })).ANTHROPIC_API_KEY).toBe("sk-ant-test");
   });
 });
+
+describe("ключи бесплатных AI-провайдеров: GROQ_API_KEY, GEMINI_API_KEY, GROQ_MODEL, GEMINI_MODEL", () => {
+  it("необязательны: не заданы или пустые → undefined; заданные сохраняются", () => {
+    for (const key of ["GROQ_API_KEY", "GEMINI_API_KEY", "GROQ_MODEL", "GEMINI_MODEL"] as const) {
+      expect(parseEnv(envWith())[key], key).toBeUndefined();
+      expect(parseEnv(envWith({ [key]: " " }))[key], key).toBeUndefined();
+      expect(parseEnv(envWith({ [key]: "value-1" }))[key], key).toBe("value-1");
+    }
+  });
+});

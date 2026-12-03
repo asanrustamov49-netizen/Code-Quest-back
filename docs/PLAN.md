@@ -524,6 +524,13 @@ select relname, relrowsecurity, relforcerowsecurity, pg_get_userbyid(relowner) a
 - `render.yaml` (Blueprint): Node 22.23.5, free, Frankfurt, `JWT_SECRET` генерирует Render, секреты — `sync: false`.
 - **Осталось (нужен владелец аккаунтов):** создать Blueprint на Render, задать `ANTHROPIC_API_KEY` (локально и на Render), `DEMO_USER_PASSWORD` и `npm run seed` для демо-аккаунта, сменить пароль БД до ввода `APP_DATABASE_URL` на Render, `npm run smoke -- <api> <frontend> --require-ai`.
 
+### Несколько бесплатных AI с переключением (2026-12-03)
+
+- `plugins/aiProviders.ts`: Groq (`openai/gpt-oss-120b`) и Gemini (`gemini-3.5-flash-lite`) через OpenAI-совместимый Chat Completions; адреса, заголовки и поля сверены с docs Groq и Google AI Studio. Модели меняются через `GROQ_MODEL` / `GEMINI_MODEL`.
+- `createAiChain`: Groq → Gemini → Claude → офлайн. Лимит (`429`) — пауза по `retry-after` (иначе 60 с), неверный ключ / модель — 10 мин, сбой / таймаут (8 с) — 30 с; пока провайдер на паузе, его не вызывают — ответ без ожидания таймаута.
+- **Не проверено:** настоящие вызовы Groq и Gemini (ключей нет), качество ответов моделей на русском, точные бесплатные лимиты (Google их не публикует, у Groq страницы расходятся).
+- **Gemini free:** Google использует запросы бесплатного тарифа для улучшения своих продуктов.
+
 ### Открытые вопросы backend
 
 - ~~CORS запланирован только в B10~~ — **решено 2026-12-02:** реализация в B1, проверка с авторизацией и preflight в B2, в B10 только проверка production-конфигурации.

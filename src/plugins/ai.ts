@@ -83,5 +83,6 @@ export function describeAiError(error: unknown): Record<string, unknown> {
     return { kind: error.name, status: error.status ?? null };
   }
   if (error instanceof AiUnusableResponseError) return { kind: error.name, reason: error.reason };
+  if (error instanceof Error && error.name === "AiUnavailableError") return { kind: error.name, reason: error.message };
   return { kind: error instanceof Error ? error.name : typeof error };
 }

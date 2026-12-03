@@ -46,6 +46,9 @@ const jwtExpiresInSchema = z
   .regex(/^[1-9]\d*[smhd]$/, { message: "формат: число и единица s/m/h/d, например 7d или 12h" })
   .transform((value) => value as JwtExpiresIn);
 
+/** Пустая строка или пробелы — как будто переменная не задана. */
+const optionalString = z.preprocess((value) => (typeof value === "string" && value.trim() === "" ? undefined : value), z.string().optional());
+
 const envSchema = z
   .object({
     NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -60,12 +63,17 @@ const envSchema = z
       .string({ error: "обязательна (секрет для подписи JWT, от 32 символов)" })
       .min(32, { message: "слишком короткая: нужно от 32 символов" }),
     JWT_EXPIRES_IN: jwtExpiresInSchema.default("7d"),
-    // Ключ Claude API для AI Mentor (B8). Не задан или пустой — наставник работает без AI
-    // (заранее написанные подсказки). Значение в сообщения об ошибках не попадает.
     // Сколько прокси стоит перед API (Express `trust proxy`): по нему берётся IP клиента из
     // X-Forwarded-For для rate limit. 0 — не доверять заголовку (локально). На Render — 1.
     TRUST_PROXY: z.coerce.number().int().min(0).max(10).optional(),
-    ANTHROPIC_API_KEY: z.preprocess((value) => (typeof value === "string" && value.trim() === "" ? undefined : value), z.string().optional()),
+    // Ключи AI для наставника, все необязательны. Заданные выстраиваются в цепочку Groq → Gemini →
+    // Claude с переключением при лимите или сбое (plugins/aiProviders.ts); нет ни одного — офлайн-режим.
+    // Значения в сообщения об ошибках не попадают. *_MODEL — заменить модель, если провайдер её сменил.
+    ANTHROPIC_API_KEY: optionalString,
+    GROQ_API_KEY: optionalString,
+    GEMINI_API_KEY: optionalString,
+    GROQ_MODEL: optionalString,
+    GEMINI_MODEL: optionalString,
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV === "production" && env.CORS_ORIGINS === undefined) {

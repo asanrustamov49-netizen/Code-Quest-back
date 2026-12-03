@@ -30,6 +30,11 @@ services:
       # Точный адрес фронтенда, например https://codequest.vercel.app (несколько — через запятую).
       - key: CORS_ORIGINS
         sync: false
-      # Ключ Claude API для AI-наставника. Без него наставник работает в офлайн-режиме.
+      # Ключи AI-наставника: цепочка Groq → Gemini → Claude с переключением при лимите.
+      # Любой можно оставить пустым; без всех — офлайн-режим.
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
       - key: ANTHROPIC_API_KEY
         sync: false
