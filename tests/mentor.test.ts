@@ -223,6 +223,49 @@ describe("POST /mentor/hint — с AI", () => {
   });
 });
 
+describe("ответ AI с готовым решением заменяется", () => {
+  it("hint: AI выдал эталон — ученик получает заранее написанную подсказку, в лог — warn", async () => {
+    const spy = vi.spyOn(logger, "warn").mockImplementation(() => {});
+    try {
+      fake = fakeAi(() => "Вот решение:\n```js\nfunction sum(a, b) { return a + b }\n```");
+      const user = await newUser(aiApi);
+      const res = await hint(aiApi, user.token, { exerciseId: ids.code });
+
+      expect(res.status).toBe(200);
+      expect(res.body.data).toMatchObject({ source: "fallback", level: 1 });
+      expect(res.body.data.hint).not.toContain("return a + b");
+      expect(res.body.data.hint).toContain(fallbackHint("code", null, 1));
+      expect(spy).toHaveBeenCalledWith(expect.stringMatching(/решени/), expect.objectContaining({ endpoint: "hint" }));
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("chat по заданию: AI выдал эталон — офлайн-ответ; без задания проверка не применяется", async () => {
+    const spy = vi.spyOn(logger, "warn").mockImplementation(() => {});
+    try {
+      fake = fakeAi(() => "Держи: function sum(a, b) { return a + b }");
+      const user = await newUser(aiApi);
+      const withExercise = await chat(aiApi, user.token, { message: "реши за меня", exerciseId: ids.code });
+      const general = await chat(aiApi, user.token, { message: "покажи пример функции" });
+
+      expect(withExercise.body.data.source).toBe("fallback");
+      expect(withExercise.body.data.reply).not.toContain("return a + b");
+      expect(general.body.data).toMatchObject({ source: "ai", reply: "Держи: function sum(a, b) { return a + b }" });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("обычная подсказка AI проходит без изменений", async () => {
+    fake = fakeAi(() => "Подумай, что функция должна вернуть через return.");
+    const user = await newUser(aiApi);
+    const res = await hint(aiApi, user.token, { exerciseId: ids.code });
+
+    expect(res.body.data).toMatchObject({ source: "ai", hint: "Подумай, что функция должна вернуть через return." });
+  });
+});
+
 describe("POST /mentor/hint — без AI (fallback)", () => {
   it("подсказки из options.hints по уровню; задание без hints — общая подсказка по типу", async () => {
     const user = await newUser(api);

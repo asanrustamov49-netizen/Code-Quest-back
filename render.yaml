@@ -7,7 +7,8 @@ services:
     name: codequest-api
     runtime: node
     plan: free
-    region: frankfurt
+    # Ближе всего к базе Supabase (ap-northeast-1, Токио): каждый запрос API — несколько обращений к БД.
+    region: singapore
     buildCommand: npm ci && npm run build
     startCommand: npm start
     healthCheckPath: /health

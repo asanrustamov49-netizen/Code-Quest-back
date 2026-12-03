@@ -7,6 +7,7 @@ import type { ExerciseType } from "../types/exercises";
 import type { ChatResult, ExplainResult, HintResult } from "../types/mentor";
 import { AppError } from "../utils/AppError";
 import { getLessonAccess } from "./courses.service";
+import { revealsSolution } from "./mentor.guard";
 import { explainError, offlineAnswer, reviewCode } from "./mentor.offline";
 import {
   buildChatPrompt,
@@ -64,6 +65,15 @@ async function loadLesson(client: PoolClient, lessonId: number): Promise<LessonC
   return { title: rows[0]!.title, contentMd: rows[0]!.content_md };
 }
 
+/**
+ * Эталон задания — только для проверки ответа AI (`revealsSolution`). Отдельным запросом, чтобы
+ * он не попал в данные для промпта: модель его не видит.
+ */
+async function loadAnswer(client: PoolClient, exerciseId: number): Promise<unknown> {
+  const { rows } = await client.query<{ answer: unknown }>("select answer from exercises where id = $1", [exerciseId]);
+  return rows[0]?.answer ?? null;
+}
+
 function stringArray(value: unknown): string[] | null {
   return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : null;
 }
@@ -99,21 +109,28 @@ export function createMentorService(db: Db, ai: AiClient | undefined) {
     }
   }
 
+  /** Ответ AI, раскрывающий готовое решение задания, отбрасывается: ученик получит офлайн-подсказку. */
+  function guard(text: string | null, exercise: MentorExerciseRow, answer: unknown, endpoint: string): string | null {
+    if (text === null || !revealsSolution(exercise.type, answer, exercise.starter_code, text)) return text;
+    logger.warn("AI Mentor: ответ AI раскрывал решение задания — заменён офлайн-подсказкой", { endpoint });
+    return null;
+  }
+
   async function hint(userId: string, body: HintBody): Promise<HintResult> {
     // Транзакция: задание → доступ к уроку → не арена → запись подсказки → уровень.
     // Подсказка выдаётся всегда (AI или офлайн), поэтому запись до вызова AI безопасна.
-    const { exercise, level } = await db.withUserContext(userId, async (client) => {
+    const { exercise, answer, level } = await db.withUserContext(userId, async (client) => {
       const row = await loadExercise(client, userId, body.exerciseId);
       await client.query("insert into hint_usage (user_id, exercise_id) values ($1, $2)", [userId, body.exerciseId]);
       const count = await client.query<{ n: number }>(
         "select count(*)::int as n from hint_usage where user_id = $1 and exercise_id = $2",
         [userId, body.exerciseId],
       );
-      return { exercise: row, level: hintLevel(count.rows[0]?.n ?? 1) };
+      return { exercise: row, answer: await loadAnswer(client, body.exerciseId), level: hintLevel(count.rows[0]?.n ?? 1) };
     });
 
     const prompt = buildHintPrompt(toHintExercise(exercise), level, body.code, body.error);
-    const text = await askAi({ system: HINT_SYSTEM_PROMPT, prompt }, "hint");
+    const text = guard(await askAi({ system: HINT_SYSTEM_PROMPT, prompt }, "hint"), exercise, answer, "hint");
     if (text !== null) return { hint: text, level, source: "ai", disclaimer: MENTOR_DISCLAIMER };
 
     // Офлайн: что значит ошибка ученика + явные промахи в коде + подсказка уровня.
@@ -166,13 +183,13 @@ export function createMentorService(db: Db, ai: AiClient | undefined) {
           [userId, body.exerciseId],
         );
         const lesson = row.lesson_id === null ? undefined : await loadLesson(client, row.lesson_id);
-        return { exercise: row, lesson };
+        return { exercise: row, answer: await loadAnswer(client, body.exerciseId), lesson };
       }
       if (body.lessonId !== undefined) {
         await assertLessonOpen(client, userId, body.lessonId, "Урок не найден");
-        return { exercise: undefined, lesson: await loadLesson(client, body.lessonId) };
+        return { exercise: undefined, answer: null, lesson: await loadLesson(client, body.lessonId) };
       }
-      return { exercise: undefined, lesson: undefined };
+      return { exercise: undefined, answer: null, lesson: undefined };
     });
 
     const prompt = buildChatPrompt({
@@ -181,7 +198,8 @@ export function createMentorService(db: Db, ai: AiClient | undefined) {
       ...(context.exercise ? { exercise: toHintExercise(context.exercise) } : {}),
       ...(body.code === undefined ? {} : { code: body.code }),
     });
-    const text = await askAi({ system: CHAT_SYSTEM_PROMPT, prompt, history: body.history }, "chat");
+    const aiReply = await askAi({ system: CHAT_SYSTEM_PROMPT, prompt, history: body.history }, "chat");
+    const text = context.exercise ? guard(aiReply, context.exercise, context.answer, "chat") : aiReply;
     if (text !== null) return { reply: text, source: "ai", disclaimer: MENTOR_DISCLAIMER };
 
     let reply = offlineAnswer({
