@@ -5,7 +5,7 @@ CodeQuest — игровая платформа для изучения прог
 
 Это **отдельный репозиторий backend**. Frontend (Next.js, Vercel) и mobile (Flutter) живут в своих репозиториях и общаются с API только по REST. Контракт для них — [docs/API.md](docs/API.md): любое изменение эндпоинта сначала фиксируется там.
 
-**Выполнено:** B0 (каркас), B1 (БД, миграции, seed, CORS), исправления по аудиту B1 (B1.1, B1.2), B2 (авторизация) и B2.1 (роль приложения `codequest_app` и RLS-политики, миграция 003; применено на Supabase), B3 (курсы и карта прогресса, миграция 004), B4 (уроки и задания без кода, миграция 005), B5 (прогресс, миграция 006). Следующая задача — B6 (песочница для кода).
+**Выполнено:** B0 (каркас), B1 (БД, миграции, seed, CORS), исправления по аудиту B1 (B1.1, B1.2), B2 (авторизация) и B2.1 (роль приложения `codequest_app` и RLS-политики, миграция 003; применено на Supabase), B3 (курсы и карта прогресса, миграция 004), B4 (уроки и задания без кода, миграция 005), B5 (прогресс, миграция 006), B6 (песочница для кода, миграция 007). Следующая задача — B7 (XP, уровни, streak, достижения).
 
 Полное техническое задание продукта — [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md).
 
@@ -55,9 +55,9 @@ backend/
 │   ├── schemas/          params.schema.ts (idParamsSchema), auth.schema.ts, courses.schema.ts, exercises.schema.ts, progress.schema.ts
 │   ├── types/            auth.ts, courses.ts, exercises.ts, progress.ts, express.d.ts (req.user)
 │   ├── services/         auth.service.ts, courses.service.ts, lessons.service.ts, exercises.service.ts, progress.service.ts, checkers/ (проверка ответов без кода)
-│   ├── plugins/          db.ts, logger.ts, jwt.ts, password.ts  (ai.ts — B8, sandbox/ — B6)
+│   ├── plugins/          db.ts, logger.ts, jwt.ts, password.ts, sandbox/ (index.ts — fork и очередь, runner.ts — дочерний процесс)  (ai.ts — B8)
 │   └── utils/            AppError.ts
-├── migrations/           001_init.sql, 002_security_indexes.sql, 003_app_role_rls.sql, 004_courses_progress_read.sql, 005_submissions_insert.sql, 006_progress_write.sql — SQL-миграции node-pg-migrate
+├── migrations/           001_init.sql, 002_security_indexes.sql, 003_app_role_rls.sql, 004_courses_progress_read.sql, 005_submissions_insert.sql, 006_progress_write.sql, 007_submissions_result.sql — SQL-миграции node-pg-migrate
 ├── seeds/                index.ts (CLI), seedDatabase.ts, demo-user.ts, course-js.ts, achievements.ts, projects.ts, types.ts
 ├── scripts/              migrateDownGuard.ts — служебные CLI-проверки (не код API, в dist не попадают)
 ├── tests/                *.test.ts + helpers/ (testDatabase.ts, testApi.ts, runSeedCode.ts)
@@ -75,7 +75,7 @@ backend/
 | `controllers/` | разбор `req`, вызов сервиса, формирование ответа `{ data }`. Файл `<domain>.controller.ts`. Даже тривиальный обработчик (health) живёт здесь, а не в роуте | SQL, прямой доступ к `pg` |
 | `services/` | бизнес-логика и SQL-запросы домена через `Db`. Файл `<domain>.service.ts` | `req` / `res` |
 | `schemas/` | zod-схемы тела/параметров запросов. Файл `<domain>.schema.ts` | — |
-| `plugins/` | подключения к внешнему и инфраструктура: `db.ts` (пул PostgreSQL), `logger.ts` (собственный JSON-логгер, без pino), `jwt.ts`, `password.ts` (bcrypt); позже `ai.ts`, `sandbox/` | бизнес-логика |
+| `plugins/` | подключения к внешнему и инфраструктура: `db.ts` (пул PostgreSQL), `logger.ts` (собственный JSON-логгер, без pino), `jwt.ts`, `password.ts` (bcrypt), `sandbox/` (запуск кода пользователей); позже `ai.ts` | бизнес-логика |
 | `types/` | общие TS-типы (`AuthUser`, расширение `Express.Request`) | — |
 | `utils/` | **только** маленькие чистые сущности вне доменов. Сейчас там один `AppError` | всё остальное. Не сваливать сюда код! |
 
@@ -154,6 +154,16 @@ backend/
 - Миграция 006: `submissions` — `SELECT (user_id, exercise_id, status)` + `self_select`; `user_progress` — `SELECT (started_at, completed_at)`, `INSERT (user_id, lesson_id, status, completed_at)`, `UPDATE (status, completed_at)` + `self_insert` / `self_update`. `attempts` не используется — прав нет.
 - XP хранить журналом `xp_events` (решение для B7, PLAN).
 
+### B6 — песочница
+- Пользовательский код **никогда** не исполняется в процессе API — только через `plugins/sandbox`: `createSandbox()` создаётся в `createApi` (можно передать свою через `ApiConfig.sandbox`) и передаётся в `createExercisesService`.
+- Процесс: `fork(runner, { env: {}, execArgv: ["--max-old-space-size=64", "--permission", "--allow-fs-read=<runner>"] })`, `stdio` только IPC. Протокол: runner шлёт `ready` → получает `{ code, calls, timeoutMs }` → отвечает `result`. Выход до `ready` — сбой песочницы (500, `SandboxFailure`); выход после — ошибка кода ученика (обычно память). Жёсткий kill через `timeoutMs + 500` мс после `ready`; лимит один на код и все тесты.
+- **runner.ts**: в dev/тестах Node исполняет `.ts` сам (удаление типов), после сборки — `dist/plugins/sandbox/runner.js`. Пакет `"type": "commonjs"` → в runner только `require`, `import` не работает. Ничего, кроме `node:vm`, не подключать: `--allow-fs-read` разрешает только сам файл runner.
+- **vm**: `createContext(vm.constants.DONT_CONTEXTIFY, { codeGeneration: { strings: false, wasm: false }, microtaskMode: "afterEvaluate" })`. С обычным `createContext({})` глобальный объект — объект процесса runner, и `this.constructor.constructor("return process")()` отдавал `process` (тест в `tests/sandbox.test.ts`). Никаких объектов процесса в контекст не передавать (`console` создаётся внутри контекста). Наружу — только строки (JSON); сравнение с `expected` — в процессе API (`isDeepStrictEqual`).
+- Код ученика — скрипт, каждый `call` — в том же контексте (тесты seed читают переменные верхнего уровня).
+- Submit — три шага: загрузка + доступ (транзакция) → проверка (песочница **вне** транзакции: зависший запуск не держит соединение пула) → запись попытки и прогресса (транзакция). Очередь полна → `503 SANDBOX_BUSY`.
+- Скрытые тесты: клиенту только «Скрытый тест N» и `passed`; полный результат — в `submissions.result` (миграция 007: `INSERT (result)`, чтения нет).
+- `tests/sandbox.test.ts` прогоняет эталоны и стартовый код всех `code` / `fix_bug` seed-курса через настоящую песочницу.
+
 ### B1 — CORS
 - `middlewares/cors.ts` (пакет `cors`) подключён **первым** в `createApi`, поэтому CORS-заголовки есть и у ответов с ошибками.
 - Только точное совпадение с allowlist `CORS_ORIGINS`; `*` и `origin: true` запрещены; `credentials` выключены (авторизация — Bearer JWT, не cookies). Если когда-нибудь появятся cookies — отдельное решение с пересмотром политики.
@@ -169,7 +179,6 @@ backend/
 - Авторизация (с B2): JWT в `Authorization: Bearer <token>` — одинаково для web и Flutter.
 
 Правила для будущих задач (ещё не реализованы, но обязательны, когда до них дойдёт):
-- Пользовательский код **никогда** не исполняется в процессе API — только через `plugins/sandbox` (B6): отдельный процесс, таймаут, лимит памяти, пустой `env`.
 - Rate limit на `/mentor/*` (B8) — по образцу `middlewares/rateLimit.ts`.
 - XP начисляется только за **первое** успешное решение задания (B7).
 

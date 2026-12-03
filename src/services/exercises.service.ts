@@ -1,8 +1,10 @@
 import type { PoolClient } from "pg";
 import type { Db } from "../plugins/db";
-import type { Exercise, ExerciseType, PublicTestCase, SubmitResult } from "../types/exercises";
+import type { Exercise, ExerciseType, PublicTestCase, SubmissionStatus, SubmitResult } from "../types/exercises";
 import { AppError } from "../utils/AppError";
+import { SandboxBusyError, type Sandbox, type SandboxResult, type TestCase } from "../plugins/sandbox";
 import { answerSchemaFor, checkAnswer, isCheckableType } from "./checkers";
+import { codeAnswerSchema, codeFeedback, toPublicTests, type PublicTestResult } from "./checkers/code";
 import { getLessonAccess } from "./courses.service";
 import { completeLessonIfSolved, startLesson } from "./progress.service";
 
@@ -57,7 +59,25 @@ function notFound(): AppError {
   return new AppError(404, "NOT_FOUND", "Задание не найдено");
 }
 
-export function createExercisesService(db: Db) {
+function validationError(issues: readonly { path: readonly PropertyKey[]; message: string }[]): AppError {
+  const details = issues.map((issue) => ({
+    path: ["body", "answer", ...issue.path].map(String).join("."),
+    message: issue.message,
+  }));
+  return new AppError(400, "VALIDATION_ERROR", "Некорректные данные запроса", details);
+}
+
+type CheckedAnswer = {
+  status: SubmissionStatus;
+  feedback: string;
+  answer: unknown;
+  /** Результат песочницы для submissions.result (только code / fix_bug). */
+  result?: unknown;
+  tests?: PublicTestResult[];
+  output?: string;
+};
+
+export function createExercisesService(db: Db, sandbox: Sandbox) {
   async function getExercise(userId: string, exerciseId: number): Promise<Exercise> {
     return db.withUserContext(userId, async (client) => {
       const { rows } = await client.query<ExerciseRow>(`select ${EXERCISE_COLUMNS} from exercises e where e.id = $1`, [exerciseId]);
@@ -68,42 +88,73 @@ export function createExercisesService(db: Db) {
     });
   }
 
-  /** Проверка ответа, запись попытки и завершение урока (B5) — в одной транзакции (сюда же встанет начисление XP, B7). */
+  /**
+   * Три шага: (1) задание, доступ и форма ответа — транзакция; (2) проверка — для кода в песочнице,
+   * **вне транзакции**, чтобы зависший запуск не держал соединение пула; (3) запись попытки и
+   * завершение урока (B5) — транзакция (сюда же встанет начисление XP, B7).
+   */
   async function submit(userId: string, exerciseId: number, answer: Record<string, unknown>): Promise<SubmitResult> {
-    return db.withUserContext(userId, async (client) => {
-      const { rows } = await client.query<{ lesson_id: number; type: ExerciseType; answer: unknown }>(
-        "select e.lesson_id, e.type, e.answer from exercises e where e.id = $1",
+    const exercise = await db.withUserContext(userId, async (client) => {
+      const { rows } = await client.query<{ lesson_id: number; type: ExerciseType; answer: unknown; tests: TestCase[] | null }>(
+        "select e.lesson_id, e.type, e.answer, e.tests from exercises e where e.id = $1",
         [exerciseId],
       );
       const row = rows[0];
       if (!row) throw notFound();
       await assertLessonOpen(client, userId, row.lesson_id);
-
-      if (!isCheckableType(row.type)) {
-        throw new AppError(501, "NOT_IMPLEMENTED", "Проверка кода пока недоступна — она появится в ближайшем обновлении");
-      }
-
-      const parsed = answerSchemaFor(row.type).safeParse(answer);
-      if (!parsed.success) {
-        const details = parsed.error.issues.map((issue) => ({
-          path: ["body", "answer", ...issue.path].map(String).join("."),
-          message: issue.message,
-        }));
-        throw new AppError(400, "VALIDATION_ERROR", "Некорректные данные запроса", details);
-      }
-
-      const result = checkAnswer(row.type, row.answer, parsed.data);
-      const status = result.passed ? "passed" : "failed";
-      await startLesson(client, userId, row.lesson_id);
-      await client.query(
-        "insert into submissions (user_id, exercise_id, answer, status) values ($1, $2, $3::jsonb, $4)",
-        [userId, exerciseId, JSON.stringify(parsed.data), status],
-      );
-
-      const lessonCompleted = result.passed && (await completeLessonIfSolved(client, userId, row.lesson_id));
-
-      return { status, passed: result.passed, feedback: result.feedback, lessonCompleted, xpAwarded: 0, newAchievements: [] };
+      return row;
     });
+
+    let checked: CheckedAnswer;
+    if (isCheckableType(exercise.type)) {
+      const parsed = answerSchemaFor(exercise.type).safeParse(answer);
+      if (!parsed.success) throw validationError(parsed.error.issues);
+      const result = checkAnswer(exercise.type, exercise.answer, parsed.data);
+      checked = { status: result.passed ? "passed" : "failed", feedback: result.feedback, answer: parsed.data };
+    } else {
+      const parsed = codeAnswerSchema.safeParse(answer);
+      if (!parsed.success) throw validationError(parsed.error.issues);
+      const run = await runInSandbox(parsed.data.code, exercise.tests ?? []);
+      checked = {
+        status: run.status,
+        feedback: codeFeedback(run),
+        answer: parsed.data,
+        result: run,
+        tests: toPublicTests(run),
+        output: run.output,
+      };
+    }
+
+    const passed = checked.status === "passed";
+    const lessonCompleted = await db.withUserContext(userId, async (client) => {
+      await startLesson(client, userId, exercise.lesson_id);
+      await client.query(
+        "insert into submissions (user_id, exercise_id, answer, status, result) values ($1, $2, $3::jsonb, $4, $5::jsonb)",
+        [userId, exerciseId, JSON.stringify(checked.answer), checked.status, checked.result === undefined ? null : JSON.stringify(checked.result)],
+      );
+      return passed && (await completeLessonIfSolved(client, userId, exercise.lesson_id));
+    });
+
+    return {
+      status: checked.status,
+      passed,
+      feedback: checked.feedback,
+      ...(checked.tests === undefined ? {} : { tests: checked.tests, output: checked.output ?? "" }),
+      lessonCompleted,
+      xpAwarded: 0,
+      newAchievements: [],
+    };
+  }
+
+  async function runInSandbox(code: string, tests: TestCase[]): Promise<SandboxResult> {
+    try {
+      return await sandbox.runTests(code, tests);
+    } catch (error) {
+      if (error instanceof SandboxBusyError) {
+        throw new AppError(503, "SANDBOX_BUSY", "Сейчас проверяется много решений. Попробуйте через несколько секунд.");
+      }
+      throw error;
+    }
   }
 
   return { getExercise, submit };

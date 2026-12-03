@@ -7,6 +7,7 @@ import { createRequireAuth } from "./middlewares/auth";
 import { notFound } from "./middlewares/notFound";
 import { createRateLimit } from "./middlewares/rateLimit";
 import type { Db } from "./plugins/db";
+import { createSandbox, type Sandbox } from "./plugins/sandbox";
 import { createAuthRouter } from "./routes/auth.routes";
 import { createCoursesRouter } from "./routes/courses.routes";
 import { createExercisesRouter } from "./routes/exercises.routes";
@@ -34,6 +35,8 @@ export type ApiConfig = {
     /** Запросов в минуту с одного IP на `/auth/register` + `/auth/login` (по умолчанию 10). */
     authPerMinute?: number;
   };
+  /** Песочница для кода (B6). По умолчанию — `createSandbox()`; тесты могут передать свою. */
+  sandbox?: Sandbox;
   /** Сколько `/health` ждёт ответа БД, мс (по умолчанию 2000). */
   healthDbTimeoutMs?: number;
 };
@@ -62,7 +65,7 @@ export function createApi(config: ApiConfig): Express {
   );
   app.use("/courses", createCoursesRouter({ service: createCoursesService(config.db), requireAuth }));
   app.use("/lessons", createLessonsRouter({ service: createLessonsService(config.db), requireAuth }));
-  app.use("/exercises", createExercisesRouter({ service: createExercisesService(config.db), requireAuth }));
+  app.use("/exercises", createExercisesRouter({ service: createExercisesService(config.db, config.sandbox ?? createSandbox()), requireAuth }));
   app.use("/progress", createProgressRouter({ service: createProgressService(config.db), requireAuth }));
 
   app.use(notFound);

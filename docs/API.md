@@ -58,8 +58,8 @@ Stack trace и внутренние тексты ошибок в ответ ни
 | 413 | `PAYLOAD_TOO_LARGE` | тело больше 100 КБ | нет |
 | 429 | `RATE_LIMITED` | превышен лимит запросов (см. раздел «Лимиты») | нет |
 | 500 | `INTERNAL_ERROR` | непредвиденная ошибка сервера; подробности — только в логах | нет |
-| 501 | `NOT_IMPLEMENTED` | возможность ещё не реализована (сейчас — проверка `code` / `fix_bug` до B6) | нет |
 | 503 | `SERVICE_UNAVAILABLE` | `/health`: база данных не ответила | нет |
+| 503 | `SANDBOX_BUSY` | очередь проверки кода переполнена — повторить через несколько секунд | нет |
 
 Тексты `details[].message` у `VALIDATION_ERROR` — на русском (zod 4, локаль `ru`). Клиент опирается на `code` и `path`, текст можно показывать пользователю.
 
@@ -342,7 +342,7 @@ curl -X POST http://localhost:4000/health -H "Content-Type: application/json" -d
 | `choice`, `concept` | `{ "index": 1 }` — номер выбранного варианта в `choices`, с 0 | совпадение номера |
 | `fill_blank` | `{ "values": ["let"] }` — значения пропусков `___` по порядку, до 20 строк по 200 символов | число значений совпадает, каждое равно эталону после нормализации пробелов: края обрезаются, любые подряд идущие пробелы, табы и переносы → один пробел; регистр важен |
 | `predict_output` | `{ "output": "Привет\n5" }` — до 10 000 символов | `\r\n` → `\n`, пробелы в конце строк и пустые строки в начале и конце не учитываются |
-| `code`, `fix_bug` | `{ "code": "…" }` | **пока не поддерживается** — проверка кода в песочнице появится в B6, до этого ответ `501 NOT_IMPLEMENTED`, попытка не сохраняется |
+| `code`, `fix_bug` | `{ "code": "…" }` — JavaScript, до 20 000 символов | код выполняется в песочнице, затем каждый тест задания (открытый и скрытый); пройдено, если пройдены все тесты (подробно — ниже, «Проверка кода») |
 
 Неверная форма `answer` для типа задания (например, `{ "index": "1" }` для `choice`) → `400 VALIDATION_ERROR` с `path` вида `body.answer.index`. Неверное значение — это не ошибка, а `failed`.
 
@@ -352,19 +352,44 @@ curl -X POST http://localhost:4000/health -H "Content-Type: application/json" -d
 { "data": { "status": "passed", "passed": true, "feedback": "Верно!", "lessonCompleted": false, "xpAwarded": 0, "newAchievements": [] } }
 ```
 
-- `status` — `passed` | `failed`; `passed` — то же логическим значением.
+- `status` — `passed` | `failed`, для `code` / `fix_bug` ещё `error` (код не выполнился: синтаксическая ошибка, исключение, нехватка памяти) и `timeout` (выполнялся дольше лимита); `passed` — `true` только при `passed`.
 - `feedback` — сообщение для ученика на русском. Правильный ответ в нём не раскрывается.
-- `xpAwarded` всегда `0` и `newAchievements` всегда `[]` до B7 (геймификация); поле `levelUp` появится там же. Поле `tests` (результаты тестов) появится для `code` / `fix_bug` в B6.
+- `xpAwarded` всегда `0` и `newAchievements` всегда `[]` до B7 (геймификация); поле `levelUp` появится там же.
+- Только для `code` / `fix_bug`: `tests` — результаты тестов и `output` — что код вывел через `console.log` (строки через `\n`, до 10 000 символов). См. «Проверка кода».
 - `lessonCompleted` — `true`, если именно эта попытка завершила урок (все задания урока решены); при повторных попытках в уже завершённом уроке — `false` (с B5).
 - Каждая попытка (верная и неверная) сохраняется в истории решений.
 
-Ошибки: `400 VALIDATION_ERROR`, `401 UNAUTHORIZED`, `403 LESSON_LOCKED`, `404 NOT_FOUND`, `501 NOT_IMPLEMENTED` (задания `code` / `fix_bug` до B6).
+Ошибки: `400 VALIDATION_ERROR`, `401 UNAUTHORIZED`, `403 LESSON_LOCKED`, `404 NOT_FOUND`, `503 SANDBOX_BUSY` (`code` / `fix_bug`: очередь проверки кода переполнена — повторить через несколько секунд).
+
+### Проверка кода (`code`, `fix_bug`, реализовано в B6)
+
+Ответ `200` для задания с кодом:
+
+```json
+{
+  "data": {
+    "status": "failed", "passed": false, "feedback": "Пройдено тестов: 1 из 2.",
+    "tests": [
+      { "name": "sum(1, 2) = 3", "passed": true, "hidden": false, "expected": 3, "actual": 3 },
+      { "name": "Скрытый тест 1", "passed": false, "hidden": true }
+    ],
+    "output": "отладка",
+    "lessonCompleted": false, "xpAwarded": 0, "newAchievements": []
+  }
+}
+```
+
+- Код ученика выполняется как скрипт, затем каждый тест (`call`, например `sum(1, 2)`) вычисляется **в том же окружении** — переменные и функции верхнего уровня доступны тестам. Результат сравнивается с `expected` как значения JSON.
+- `tests[]` — в порядке тестов задания. Открытый тест: `name`, `passed`, `hidden: false`, `expected`, `actual` (если вычислен; `undefined` → поле отсутствует) и `error` (`"ReferenceError: sum is not defined"`, если вызов упал). Скрытый тест: только `name` вида «Скрытый тест N», `passed` и `hidden: true` — его условие, ожидаемое и полученное значения не раскрываются.
+- `status: "error"`: код не выполнился; `feedback` содержит тип и текст ошибки, например `"Ошибка в коде: SyntaxError: Unexpected token '}'"`; все тесты — `passed: false`.
+- `status: "timeout"`: на код и все тесты вместе — **2 секунды**; бесконечный цикл прерывается. `tests` — все `passed: false`.
+- Окружение: только стандартный JavaScript и `console.log`. Нет `require`, `import`, `process`, сети, файлов, таймеров (`setTimeout` и т. п. недоступны). Память ограничена.
+- Одновременно проверяются 2 решения, ещё до 20 ждут в очереди; при переполнении — `503 SANDBOX_BUSY`.
 
 ## Прогресс (реализовано в B5)
 
 **Когда урок завершается.** Урок с заданиями завершается автоматически: при верной попытке (`POST /exercises/:id/submit`), после которой у пользователя есть хотя бы одна верная попытка по **каждому** заданию урока, включая `code` / `fix_bug`. Урок без заданий (только теория) завершается вызовом `POST /progress/lesson-complete`. Завершённый урок остаётся завершённым: неверные попытки после этого его не «открывают» обратно.
 
-> Пока проверка кода не работает (до B6), уроки, в которых есть задания `code` / `fix_bug`, завершить нельзя. В курсе JavaScript такие задания есть в каждом уроке.
 
 ### `GET /progress` 🔒
 
@@ -397,7 +422,6 @@ Query: `courseId` — необязательно, целое положител�
 
 | Группа | Эндпоинты | Задача |
 |---|---|---|
-| Exercises (код) | проверка `code` / `fix_bug` в `POST /exercises/:id/submit` | B6 |
 | Stats | `GET /stats`, `GET /achievements` | B7 |
 | AI Mentor | `POST /mentor/hint`, `POST /mentor/explain` | B8 |
 | Projects / Arena | `GET /projects`, `GET /projects/:id`, `PATCH /projects/:id/checklist`, `POST /projects/:id/complete`, `GET /arena`, `GET /exercises/:id/review` | B9 |

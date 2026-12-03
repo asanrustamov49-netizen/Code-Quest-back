@@ -316,16 +316,86 @@ describe("POST /exercises/:id/submit", () => {
     expect(rows[0]?.n).toBe(0);
   });
 
-  it("code / fix_bug до B6 → 501 NOT_IMPLEMENTED, попытка не сохраняется", async () => {
+  it("code: верное решение → passed, тесты с открытыми значениями, скрытый — без условия", async () => {
     const user = await newUser();
     await completeLesson(user.id, ids.l1);
-    for (const id of [ids.code, ids.fix]) {
-      const res = await submit(id, { answer: { code: "function sum(a, b) { return a + b }" } }, user.token);
-      expect(res.status).toBe(501);
-      expect(res.body.error.code).toBe("NOT_IMPLEMENTED");
+    const res = await submit(ids.code, { answer: { code: 'function sum(a, b) { console.log("отладка"); return a + b }' } }, user.token);
+
+    expect(res.status).toBe(200);
+    expect(res.body.data).toEqual({
+      status: "passed",
+      passed: true,
+      feedback: "Все тесты пройдены!",
+      tests: [
+        { name: "открытый тест", passed: true, hidden: false, expected: 3, actual: 3 },
+        { name: "Скрытый тест 1", passed: true, hidden: true },
+      ],
+      output: "отладка\nотладка",
+      lessonCompleted: false,
+      xpAwarded: 0,
+      newAchievements: [],
+    });
+    expect(JSON.stringify(res.body)).not.toMatch(SECRET_RE);
+  });
+
+  it("code: неверное решение → failed, actual открытого теста, скрытый не раскрывается; попытка с result сохраняется", async () => {
+    const user = await newUser();
+    await completeLesson(user.id, ids.l1);
+    const res = await submit(ids.code, { answer: { code: "function sum(a, b) { return a * b }" } }, user.token);
+
+    expect(res.body.data).toMatchObject({ status: "failed", passed: false, feedback: "Пройдено тестов: 0 из 2." });
+    expect(res.body.data.tests).toEqual([
+      { name: "открытый тест", passed: false, hidden: false, expected: 3, actual: 2 },
+      { name: "Скрытый тест 1", passed: false, hidden: true },
+    ]);
+    expect(JSON.stringify(res.body)).not.toMatch(SECRET_RE);
+    expect(JSON.stringify(res.body)).not.toContain("sum(-1, 1)");
+
+    const { rows } = await api.db.query("select status, result from submissions where user_id = $1", [user.id]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.status).toBe("failed");
+    expect(rows[0]?.result.tests).toHaveLength(2);
+  });
+
+  it("code: синтаксическая ошибка → error, бесконечный цикл → timeout; fix_bug проверяется так же", async () => {
+    const user = await newUser();
+    await completeLesson(user.id, ids.l1);
+
+    const syntax = await submit(ids.code, { answer: { code: "function sum(a, b) {" } }, user.token);
+    expect(syntax.body.data).toMatchObject({ status: "error", passed: false });
+    expect(syntax.body.data.feedback).toMatch(/^Ошибка в коде: SyntaxError/);
+
+    const loop = await submit(ids.code, { answer: { code: "while (true) {}" } }, user.token);
+    expect(loop.body.data).toMatchObject({ status: "timeout", passed: false });
+
+    const fix = await submit(ids.fix, { answer: { code: "function f() { return 2 }" } }, user.token);
+    expect(fix.body.data).toMatchObject({ status: "passed" });
+
+    const { rows } = await api.db.query("select status from submissions where user_id = $1 order by id", [user.id]);
+    expect(rows.map((r) => r.status)).toEqual(["error", "timeout", "passed"]);
+  });
+
+  it("code: неверная форма ответа → 400 body.answer.code", async () => {
+    const user = await newUser();
+    await completeLesson(user.id, ids.l1);
+    for (const answer of [{ index: 1 }, { code: 1 }, { code: "x".repeat(20_001) }]) {
+      const res = await submit(ids.code, { answer }, user.token);
+      expect(res.status).toBe(400);
+      expect(res.body.error.details[0].path).toBe("body.answer.code");
     }
-    const { rows } = await api.db.query("select count(*)::int as n from submissions where user_id = $1", [user.id]);
-    expect(rows[0]?.n).toBe(0);
+  });
+
+  it("/health отвечает, пока песочница выполняет зависший код", async () => {
+    const user = await newUser();
+    await completeLesson(user.id, ids.l1);
+    const hung = submit(ids.code, { answer: { code: "while (true) {}" } }, user.token).then((r) => r);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+
+    const start = Date.now();
+    const health = await request(api.app).get("/health");
+    expect(health.status).toBe(200);
+    expect(Date.now() - start).toBeLessThan(1_000);
+    expect((await hung).body.data.status).toBe("timeout");
   });
 
   it("задание закрытого урока → 403, черновика → 404, без токена → 401", async () => {
@@ -345,9 +415,23 @@ describe("задания работают под ролью codequest_app", () =
       expect((await submit(ids.choice, { answer: { index: 2 } }, token)).status).toBe(500);
     } finally {
       spy.mockRestore();
-      await api.db.query("grant insert (user_id, exercise_id, answer, status) on submissions to codequest_app");
+      await api.db.query("grant insert (user_id, exercise_id, answer, status, result) on submissions to codequest_app");
     }
 
     expect((await submit(ids.choice, { answer: { index: 2 } }, token)).status).toBe(200);
+  });
+  it("без INSERT на submissions.result у роли → submit кода падает; с правом — 200", async () => {
+    const user = await newUser();
+    await completeLesson(user.id, ids.l1);
+    await api.db.query("revoke insert (result) on submissions from codequest_app");
+    const spy = vi.spyOn(logger, "error").mockImplementation(() => {});
+    try {
+      expect((await submit(ids.fix, { answer: { code: "function f() { return 2 }" } }, user.token)).status).toBe(500);
+    } finally {
+      spy.mockRestore();
+      await api.db.query("grant insert (result) on submissions to codequest_app");
+    }
+
+    expect((await submit(ids.fix, { answer: { code: "function f() { return 2 }" } }, user.token)).status).toBe(200);
   });
 });

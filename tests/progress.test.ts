@@ -55,7 +55,11 @@ beforeAll(async () => {
   ids.choice1 = await exercise(ids.l1, "pr-l1-choice", "choice", { index: 1 }, { options: { choices: ["a", "b"] } });
   ids.fill1 = await exercise(ids.l1, "pr-l1-fill", "fill_blank", { values: ["let"] }, { starter: "___ x = 1;" });
   ids.choice3 = await exercise(ids.l3, "pr-l3-choice", "choice", { index: 0 }, { options: { choices: ["a", "b"] } });
-  ids.code4 = await exercise(ids.l4, "pr-l4-code", "code", { solution: "x" }, { starter: "" });
+  ids.code4 = await exercise(ids.l4, "pr-l4-code", "code", { solution: "const x = 1;" }, { starter: "" });
+  await api.db.query("update exercises set tests = $2::jsonb where id = $1", [
+    ids.code4,
+    JSON.stringify([{ name: "x = 1", call: "x", expected: 1 }]),
+  ]);
   ids.b1 = await lesson(await mod(ids.courseB, "pr-b-m1", 1), "pr-b1", 1);
   ids.choiceB = await exercise(ids.b1, "pr-b1-choice", "choice", { index: 0 }, { options: { choices: ["a"] } });
   ids.d1 = await lesson(await mod(ids.draft, "pr-d-m1", 1), "pr-d1", 1);
@@ -256,15 +260,20 @@ describe("POST /progress/lesson-complete", () => {
   });
 });
 
-describe("урок с кодом до B6", () => {
-  it("задание code нельзя решить — урок не завершается", async () => {
+describe("урок с кодом (B6)", () => {
+  it("неверный код не завершает урок, верный — завершает; курс пройден", async () => {
     const { token } = await newUser();
     await solveL1(token);
     await completeLesson(token, { lessonId: ids.l2 });
     await submit(token, ids.choice3, { index: 0 });
 
-    expect((await submit(token, ids.code4, { code: "x" })).status).toBe(501);
+    const wrong = await submit(token, ids.code4, { code: "const x = 2;" });
+    expect(wrong.body.data).toMatchObject({ status: "failed", lessonCompleted: false });
     expect((await getProgress(token)).body.data).toMatchObject({ percent: 75, nextLessonId: ids.l4 });
+
+    const right = await submit(token, ids.code4, { code: "const x = 1;" });
+    expect(right.body.data).toMatchObject({ status: "passed", lessonCompleted: true });
+    expect((await getProgress(token)).body.data).toMatchObject({ percent: 100, nextLessonId: null });
   });
 });
 

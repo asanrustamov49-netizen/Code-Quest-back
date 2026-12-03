@@ -398,7 +398,17 @@ select relname, relrowsecurity, relforcerowsecurity, pg_get_userbyid(relowner) a
 
 > `vm` сам по себе не граница безопасности — защиту даёт отдельный процесс без env/секретов + kill по таймауту. Для демо достаточно; в README «ограничения MVP» это проговариваем (вариант на будущее — Piston/Judge0).
 
-- [ ] Тесты: верное решение → `passed`; неверное → `failed` с `expected/actual`; синтаксическая ошибка → `error` с понятным сообщением; `while(true){}` → `timeout` ≤3 с; `process.env` / `require('fs')` → `error`; API отвечает на `/health` во время зависшего запуска.
+- [x] Тесты: верное решение → `passed`; неверное → `failed` с `expected/actual`; синтаксическая ошибка → `error` с понятным сообщением; `while(true){}` → `timeout` ≤3 с; `process.env` / `require('fs')` → `error`; API отвечает на `/health` во время зависшего запуска.
+
+**Выполнено (2026-12-03):**
+- `plugins/sandbox/index.ts` (fork, очередь: 2 одновременно, 20 ждут → `503 SANDBOX_BUSY`, жёсткий kill) и `runner.ts` (дочерний процесс). Отличия от плана: runner — `.ts` (Node удаляет типы сам; после сборки — `runner.js`), а не `.js`; дополнительно `--permission` (нет файлов, процессов, workers), `DONT_CONTEXTIFY`, запрет `eval` / `new Function` / wasm, промисы внутри лимита времени; лимит 2 с — общий на код и все тесты.
+- **Найдено и исправлено при тестах:** с `vm.createContext({})` код ученика получал `process` runner-а через `this.constructor.constructor("return process")()` (файлы были закрыты `--permission`, но, например, сигнал родителю отправить было можно). Исправлено `DONT_CONTEXTIFY`, есть регрессионные тесты.
+- Контракт — docs/API.md, «Проверка кода»: `answer: { code }` до 20 000 символов; `status` += `error` / `timeout`; `tests[]` (скрытые — только «Скрытый тест N» и `passed`), `output`. Временный `501 NOT_IMPLEMENTED` из B4 убран.
+- Submit разделён на три шага: песочница работает вне транзакции БД.
+- Миграция 007 (`007_submissions_result.sql`): `GRANT INSERT (result) ON submissions`.
+- Тесты: `tests/sandbox.test.ts` (39: результаты, таймауты, память, побеги из контекста, очередь, все 15 заданий `code` / `fix_bug` seed-курса — эталон проходит, стартовый код нет), `tests/exercises.test.ts` (проверка кода через API, `/health` во время зависшего запуска, без права на `result` → 500), `tests/progress.test.ts` (урок с кодом завершается). `npm test` 397, `typecheck`, `build` — 0; собранный `dist` проверен вручную (passed / побег → EvalError / timeout).
+- Supabase: пробный прогон Up 007 в `BEGIN … ROLLBACK`, затем `npm run migrate` → `007_submissions_result`. Под `codequest_api`: урок 1 курса JS решён целиком (choice, predict_output, code эталоном; стартовый код → «Пройдено тестов: 0 из 3») → `lessonCompleted: true`, `/progress` 8 %, урок 2 открыт; тестовый пользователь удалён.
+- Не проверено: песочница на Linux / Render (B10); минимальная версия Node для `--permission` и удаления типов (сейчас проверено на 25.2) — закрепить в B10.
 
 ### B7. Геймификация: XP, уровни, streak, достижения
 
@@ -452,7 +462,7 @@ select relname, relrowsecurity, relforcerowsecurity, pg_get_userbyid(relowner) a
   - в браузере на production URL фронта: логин и загрузка курса без CORS-ошибок в консоли.
 - [ ] Render: переменные — `APP_DATABASE_URL` (роль `codequest_api`, обязательна в production), `JWT_SECRET`, `CORS_ORIGINS`; `DATABASE_URL` (владелец) нужна только для `npm run migrate` / `seed`.
 - [ ] Render: build `npm ci && npm run build`, start `npm start`, health-check `/health`. Миграции — **отдельно**, не при каждом старте API: Pre-Deploy Command `npm run migrate` (проверить доступность этой настройки на выбранном тарифе Render; иначе — запуск `npm run migrate` вручную с машины разработчика против production `DATABASE_URL`). Seed production — вручную `npm run seed` (нужны devDependencies: `tsx`).
-- [ ] Закрепить версию Node в `package.json` → `engines` (из B0: dev-скрипт требует Node 22.9+, проверено на 25.2) и выставить ту же версию на Render.
+- [ ] Закрепить версию Node в `package.json` → `engines` (из B0: dev-скрипт требует Node 22.9+, проверено на 25.2; с B6 песочнице нужны `--permission`, `vm.constants.DONT_CONTEXTIFY` и удаление типов у `.ts` — проверить минимальную версию) и выставить ту же версию на Render. Прогнать `tests/sandbox.test.ts` на Linux.
 - [ ] **Supabase — какое подключение:**
   - `npm run migrate` — **прямое подключение** (`db.<ref>.supabase.co:5432`, по умолчанию только IPv6) или **session pooler** (`<region>.pooler.supabase.com:5432`, есть IPv4). **Не** transaction pooler (порт `6543`): node-pg-migrate держит advisory lock и транзакцию на всю сессию.
   - API на Render — тоже session pooler (у Render нет исходящего IPv6). Проверить вживую.

@@ -32,10 +32,22 @@ export type Lesson = {
   exercises: Exercise[];
 };
 
+export type SubmissionStatus = "passed" | "failed" | "error" | "timeout";
+
+/** Результат теста для клиента (`code` / `fix_bug`): у скрытого — только номер и итог. */
+export type PublicTestResult =
+  | { name: string; passed: boolean; hidden: false; expected: unknown; actual?: unknown; error?: string }
+  | { name: string; passed: boolean; hidden: true };
+
 export type SubmitResult = {
-  status: "passed" | "failed";
+  /** `error` / `timeout` — только для `code` / `fix_bug`. */
+  status: SubmissionStatus;
   passed: boolean;
   feedback: string;
+  /** Только `code` / `fix_bug`. */
+  tests?: PublicTestResult[];
+  /** Только `code` / `fix_bug`: вывод console.log. */
+  output?: string;
   /** Эта попытка завершила урок (все задания урока решены). */
   lessonCompleted: boolean;
   /** До B7 — всегда 0. */
