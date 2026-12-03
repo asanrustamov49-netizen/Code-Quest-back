@@ -51,6 +51,8 @@ describe("формулы (чистые функции)", () => {
     // через границу месяца и года
     expect(nextStreak(stats(1, 1, "2026-11-30"), "2026-12-01")).toEqual({ current: 2, best: 2 });
     expect(nextStreak(stats(1, 1, "2026-12-31"), "2027-01-01")).toEqual({ current: 2, best: 2 });
+    // часовой пояс сменили на западный: последний активный день «позже» сегодняшнего — как тот же день
+    expect(nextStreak(stats(3, 3, "2026-12-04"), "2026-12-03")).toEqual({ current: 3, best: 3 });
   });
 
   it("текущая серия для показа: прервана, если последний активный день раньше вчера", () => {
@@ -58,6 +60,7 @@ describe("формулы (чистые функции)", () => {
     expect(effectiveStreak(3, "2026-12-02", "2026-12-03")).toBe(3);
     expect(effectiveStreak(3, "2026-12-01", "2026-12-03")).toBe(0);
     expect(effectiveStreak(0, null, "2026-12-03")).toBe(0);
+    expect(effectiveStreak(3, "2026-12-04", "2026-12-03")).toBe(3);
   });
 });
 
@@ -323,6 +326,20 @@ describe("серия занятий (Review Focus #5)", () => {
       expect(codes(res.body.data.newAchievements).includes("streak_3")).toBe(i === 2);
     }
     expect(await statsRow(user.id)).toMatchObject({ streak_current: 3, streak_best: 3 });
+  });
+
+  it("смена часового пояса на западный не сбрасывает серию и не сдвигает последний день назад", async () => {
+    const user = await newUser();
+    now = new Date("2026-12-03T06:00:00Z");
+    await solveChoice(user.token);
+    now = new Date("2026-12-03T18:30:00Z"); // 4 декабря, 00:30 Бишкек
+    await solveChoice(user.token);
+    expect(await statsRow(user.id)).toMatchObject({ streak_current: 2, last_active_date: "2026-12-04" });
+
+    await request(api.app).patch("/auth/me").set(auth(user.token)).send({ timezone: "America/New_York" }); // там 3 декабря
+    expect((await getStats(user.token)).streakCurrent).toBe(2);
+    await solveChoice(user.token);
+    expect(await statsRow(user.id)).toMatchObject({ streak_current: 2, streak_best: 2, last_active_date: "2026-12-04" });
   });
 
   it("часовой пояс берётся из профиля", async () => {

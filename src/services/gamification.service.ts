@@ -38,18 +38,22 @@ function previousDay(date: string): string {
 
 type StreakState = { current: number; best: number; lastActiveDate: string | null };
 
-/** Серия после активного дня `today`: тот же день → без изменений; вчера → +1; иначе → 1. */
+/**
+ * Серия после активного дня `today`: тот же день → без изменений; вчера → +1; иначе → 1.
+ * Последний активный день «позже» сегодняшнего бывает после смены часового пояса на западный —
+ * считается тем же днём. Даты `YYYY-MM-DD` сравниваются как строки.
+ */
 export function nextStreak(state: StreakState, today: string): { current: number; best: number } {
   let current: number;
-  if (state.lastActiveDate === today) current = Math.max(state.current, 1);
+  if (state.lastActiveDate !== null && state.lastActiveDate >= today) current = Math.max(state.current, 1);
   else if (state.lastActiveDate === previousDay(today)) current = state.current + 1;
   else current = 1;
   return { current, best: Math.max(state.best, current) };
 }
 
-/** Текущая серия для показа: хранимая, если последний активный день — сегодня или вчера; иначе 0. */
+/** Текущая серия для показа: хранимая, если последний активный день не раньше вчера; иначе 0. */
 export function effectiveStreak(current: number, lastActiveDate: string | null, today: string): number {
-  return lastActiveDate === today || lastActiveDate === previousDay(today) ? current : 0;
+  return lastActiveDate !== null && lastActiveDate >= previousDay(today) ? current : 0;
 }
 
 // ---------- Начисление (в транзакции submit / lesson-complete) ----------
@@ -127,11 +131,13 @@ export async function applyReward(client: PoolClient, userId: string, now: Date,
   const xp = stats.xp + xpAwarded;
   const level = levelForXp(xp);
   const streak = nextStreak({ current: stats.streak_current, best: stats.streak_best, lastActiveDate: stats.last_active_date }, today);
+  // Последний активный день назад не сдвигается (см. nextStreak).
+  const lastActiveDate = stats.last_active_date !== null && stats.last_active_date > today ? stats.last_active_date : today;
   await client.query(
     `update user_stats
         set xp = $2, level = $3, streak_current = $4, streak_best = $5, last_active_date = $6::date, updated_at = $7
       where user_id = $1`,
-    [userId, xp, level, streak.current, streak.best, today, now],
+    [userId, xp, level, streak.current, streak.best, lastActiveDate, now],
   );
 
   return {
