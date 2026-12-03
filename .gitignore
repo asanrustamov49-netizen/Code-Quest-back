@@ -6,8 +6,3 @@ coverage/
 !.env.example
 *.log
 .DS_Store
-CLAUDE.md
-
-# Локальные инструкции AI-ассистента — не в репозитории
-CLAUDE.md
-.claude/

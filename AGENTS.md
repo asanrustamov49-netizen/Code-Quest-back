@@ -1,6 +1,6 @@
 # AGENTS.md — CodeQuest API (backend)
 
-Правила для любых AI-агентов (Claude Code, Codex, Cursor и др.) и людей в этом репозитории.
+Правила разработки в этом репозитории.
 CodeQuest — игровая платформа для изучения программирования (хакатон). План до демо: [docs/PLAN.md](docs/PLAN.md).
 
 Это **отдельный репозиторий backend**. Frontend (Next.js, Vercel) и mobile (Flutter) живут в своих репозиториях и общаются с API только по REST. Контракт для них — [docs/API.md](docs/API.md): любое изменение эндпоинта сначала фиксируется там.
