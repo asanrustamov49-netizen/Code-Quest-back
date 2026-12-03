@@ -258,14 +258,14 @@ describe("RLS и права публичных ролей (эмуляция Supa
   it("откат 002 выключает RLS и удаляет индексы, повторный up снова защищает", async () => {
     await migrate(testDb.url, "up");
 
-    // 003 зависит от 002 (политики на таблицах с RLS) — откатываем обе.
-    expect(await migrate(testDb.url, "down", 2)).toEqual(["003_app_role_rls", "002_security_indexes"]);
+    // 003 и 004 зависят от 002 (политики на таблицах с RLS) — откатываем все три.
+    expect(await migrate(testDb.url, "down", 3)).toEqual(["004_courses_progress_read", "003_app_role_rls", "002_security_indexes"]);
     const off = await client.query(
       "select count(*)::int n from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relrowsecurity",
     );
     expect(off.rows[0].n).toBe(0);
 
-    expect(await migrate(testDb.url, "up")).toEqual(["002_security_indexes", "003_app_role_rls"]);
+    expect(await migrate(testDb.url, "up")).toEqual(["002_security_indexes", "003_app_role_rls", "004_courses_progress_read"]);
     expect(await publicRoleGrants()).toEqual([]);
   });
 });

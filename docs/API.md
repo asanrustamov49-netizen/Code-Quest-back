@@ -51,7 +51,7 @@ Stack trace и внутренние тексты ошибок в ответ ни
 | 400 | `VALIDATION_ERROR` | params/query/body не прошли zod-схему эндпоинта (middleware `validate`) | массив `{ path, message }`, `path` вида `body.name`, `params.id`, `query.page` |
 | 401 | `UNAUTHORIZED` | нет заголовка `Authorization: Bearer`, токен поддельный, просрочен или пользователь удалён | нет |
 | 401 | `INVALID_CREDENTIALS` | неверный email или пароль при входе (одно сообщение для обоих случаев) | нет |
-| 404 | `NOT_FOUND` | нет такого маршрута (или метода на маршруте) | нет |
+| 404 | `NOT_FOUND` | нет такого маршрута (или метода на маршруте); нет запрошенного объекта (например, курса) | нет |
 | 409 | `EMAIL_TAKEN` | регистрация с email, который уже занят | нет |
 | 413 | `PAYLOAD_TOO_LARGE` | тело больше 100 КБ | нет |
 | 429 | `RATE_LIMITED` | превышен лимит запросов (см. раздел «Лимиты») | нет |
@@ -217,13 +217,73 @@ curl -X POST http://localhost:4000/health -H "Content-Type: application/json" -d
 
 🔒 — нужен заголовок `Authorization: Bearer <token>`.
 
+## Курсы и карта прогресса (реализовано в B3)
+
+Оба эндпоинта 🔒: статусы уроков и прогресс считаются для пользователя из токена.
+
+### Объекты
+
+**CourseSummary**
+
+```json
+{
+  "id": 1, "slug": "javascript-basics", "title": "JavaScript с нуля", "description": "…",
+  "language": "javascript", "level": "beginner",
+  "lessonsCount": 9, "completedLessons": 2, "progressPercent": 22
+}
+```
+
+- `level` — `beginner | intermediate | advanced`.
+- `progressPercent` — целое 0–100: `round(completedLessons / lessonsCount * 100)`; курс без уроков → `0`.
+- Пройденным считается урок со статусом прогресса `completed` (урок, начатый и не завершённый, не считается).
+
+**LessonStatus** — `"completed" | "current" | "locked"`:
+
+- `completed` — урок пройден (остаётся `completed`, даже если его предусловие не пройдено);
+- `current` — урок открыт и ещё не пройден;
+- `locked` — урок закрыт.
+
+Правило открытия: урок открыт, если пройден его `prerequisite` (заданный урок), а если предусловия нет — пройден **предыдущий урок курса**. Порядок уроков сквозной по курсу: модули по `position`, внутри модуля уроки по `position`; первый урок модуля 2 открывается после последнего урока модуля 1. Первый урок курса открыт всегда. Из-за предусловий открытых непройденных уроков (`current`) может быть больше одного.
+
+### `GET /courses` 🔒
+
+**`200`:** `{ "data": CourseSummary[] }` — только опубликованные курсы, по возрастанию `id`.
+
+Ошибки: `401 UNAUTHORIZED`.
+
+### `GET /courses/:id` 🔒
+
+`id` — целое положительное число.
+
+**`200`:**
+
+```json
+{
+  "data": {
+    "…": "все поля CourseSummary",
+    "modules": [
+      {
+        "id": 1, "slug": "js-variables", "title": "Переменные", "description": "…", "position": 1,
+        "lessons": [
+          { "id": 1, "slug": "js-hello", "title": "Первая программа", "position": 1, "xpReward": 10, "status": "completed" },
+          { "id": 2, "slug": "js-let-const", "title": "let и const", "position": 2, "xpReward": 10, "status": "current" }
+        ]
+      }
+    ]
+  }
+}
+```
+
+Модули и уроки — в порядке `position`. Текст урока и задания здесь не отдаются (это `GET /lessons/:id`, B4).
+
+Ошибки: `400 VALIDATION_ERROR` (`id` не целое положительное), `401 UNAUTHORIZED`, `404 NOT_FOUND` (курса нет или он не опубликован).
+
 ## Запланировано (не реализовано)
 
 Маршруты из плана — не контракт, детали фиксируются здесь при реализации задачи.
 
 | Группа | Эндпоинты | Задача |
 |---|---|---|
-| Courses | `GET /courses`, `GET /courses/:id` | B3 |
 | Lessons / Exercises | `GET /lessons/:id`, `GET /exercises/:id`, `POST /exercises/:id/submit` | B4, B6 |
 | Progress | `GET /progress`, `POST /progress/lesson-complete` | B5 |
 | Stats | `GET /stats`, `GET /achievements` | B7 |

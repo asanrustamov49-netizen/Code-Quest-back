@@ -337,7 +337,14 @@ select relname, relrowsecurity, relforcerowsecurity, pg_get_userbyid(relowner) a
 - `GET /courses/:id` → курс + `modules[].lessons[]` со статусом `completed | current | locked`.
 - `getLessonStatuses(userId, courseId): Map<lessonId, Status>` — урок открыт, если пройден `prerequisite_lesson_id` или (при null) предыдущий по `position`; первый урок курса всегда открыт.
 
-- [ ] Тест: новый юзер — 1-й урок `current`, остальные `locked`; после complete 1-го — 2-й `current`.
+- [x] Тест: новый юзер — 1-й урок `current`, остальные `locked`; после complete 1-го — 2-й `current`.
+
+**Выполнено (2026-12-03):**
+- Контракт — docs/API.md, раздел «Курсы и карта прогресса»: оба эндпоинта 🔒, `CourseSummary` (`lessonsCount`, `completedLessons`, `progressPercent` — целое, 0 у курса без уроков), карта `modules[].lessons[]` без текста урока и заданий; неопубликованный или несуществующий курс → `404 NOT_FOUND`; `id` не целое положительное → `400`.
+- Порядок уроков сквозной по курсу (модули, затем уроки по `position`): первый урок модуля 2 открывается после последнего урока модуля 1. Пройденным считается только `completed`; `current` — открыт и не пройден (с prerequisites их может быть несколько).
+- Миграция 004 (`004_courses_progress_read.sql`): `GRANT SELECT (user_id, lesson_id, status) ON user_progress` + политика `self_select` `TO codequest_app`. Down — политика и права удаляются.
+- Тесты: `tests/courses.test.ts` (16, своя фикстура: 2 модуля, prerequisite, черновик, пустой курс; изоляция пользователей; без права на `user_progress` → 500), `tests/appRole.test.ts` (права и политика `user_progress`, откат 004), правки откатов в `security` / `migrations`. `npm test` 290, `typecheck`, `build` — 0.
+- Supabase: пробный прогон Up 004 в `BEGIN … ROLLBACK` (политика только для `codequest_app`, `INSERT` → `42501`), затем `npm run migrate` → `004_courses_progress_read`. Под `codequest_api`: register 201, `GET /courses` 200 (курс JS, 12 уроков, 0 %), `GET /courses/1` 200 (4 модуля, первый урок `current`, остальные `locked`), без токена 401, нет курса 404, `abc` 400; тестовый пользователь удалён.
 
 ### B4. Уроки и задания (без кода)
 

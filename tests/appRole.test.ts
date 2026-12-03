@@ -11,7 +11,7 @@ const USER_B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 
 const CONTENT_TABLES = ["courses", "modules", "lessons", "exercises", "achievements", "projects"];
 /** Таблицы, к которым у роли пока нет доступа: права выдаются вместе с эндпоинтами (B4+). */
-const CLOSED_TABLES = ["submissions", "user_progress", "user_achievements", "user_projects", "hint_usage", "pgmigrations"];
+const CLOSED_TABLES = ["submissions","user_achievements", "user_projects", "hint_usage", "pgmigrations"];
 
 let testDb: TestDatabase;
 let db: Db;
@@ -93,6 +93,16 @@ describe("роль codequest_app", () => {
     expect(await privilege(`has_table_privilege('${APP_DB_ROLE}', 'user_stats', 'DELETE')`)).toBe(false);
   });
 
+  it("user_progress (миграция 004): только чтение user_id, lesson_id, status", async () => {
+    const column = (col: string) => privilege(`has_column_privilege('${APP_DB_ROLE}', 'user_progress', '${col}', 'SELECT')`);
+
+    for (const col of ["user_id", "lesson_id", "status"]) expect(await column(col), col).toBe(true);
+    for (const col of ["attempts", "started_at", "completed_at"]) expect(await column(col), col).toBe(false);
+    for (const p of ["INSERT", "UPDATE", "DELETE", "TRUNCATE"]) {
+      expect(await privilege(`has_table_privilege('${APP_DB_ROLE}', 'user_progress', '${p}')`), p).toBe(false);
+    }
+  });
+
   it("к остальным таблицам и pgmigrations доступа нет", async () => {
     for (const table of CLOSED_TABLES) {
       expect(await privilege(`has_table_privilege('${APP_DB_ROLE}', '${table}', 'SELECT,INSERT,UPDATE,DELETE')`), table).toBe(false);
@@ -159,8 +169,32 @@ describe("политики под ролью приложения (db.withUserCo
     ).rejects.toMatchObject({ code: "42501" });
   });
 
+  it("user_progress: видно только свой прогресс, без пользователя — ничего, записать нельзя", async () => {
+    await db.query("insert into courses (id, slug, title, description, language, level) values (1, 'c', 'C', 'd', 'javascript', 'beginner')");
+    await db.query("insert into modules (id, course_id, slug, title, position) values (1, 1, 'm', 'M', 1)");
+    await db.query("insert into lessons (id, module_id, slug, title, content_md, position) values (1, 1, 'l', 'L', 'x', 1)");
+    await db.query("insert into user_progress (user_id, lesson_id, status) values ($1, 1, 'completed'), ($2, 1, 'completed')", [
+      USER_A,
+      USER_B,
+    ]);
+    try {
+      const own = await db.withUserContext(USER_A, (client) => client.query("select user_id, lesson_id, status from user_progress"));
+      const none = await db.withUserContext(null, (client) => client.query("select user_id from user_progress"));
+
+      expect(own.rows).toEqual([{ user_id: USER_A, lesson_id: 1, status: "completed" }]);
+      expect(none.rows).toEqual([]);
+      await expect(
+        db.withUserContext(USER_A, (client) =>
+          client.query("insert into user_progress (user_id, lesson_id, status) values ($1, 1, 'in_progress')", [USER_A]),
+        ),
+      ).rejects.toMatchObject({ code: "42501" });
+    } finally {
+      await db.query("delete from courses");
+    }
+  });
+
   it.each([
-    ["password_hash", "select password_hash from users"],
+    ["password_hash","select password_hash from users"],
     ["закрытая таблица", "select * from submissions"],
     ["журнал миграций", "select * from pgmigrations"],
     ["DDL", "create table hack (id int)"],
@@ -185,9 +219,22 @@ describe("политики под ролью приложения (db.withUserCo
   });
 });
 
-describe("откат миграции 003", () => {
-  it("down убирает политики, права и функцию, но оставляет роль; up возвращает всё", async () => {
+describe("откат миграций 004 и 003", () => {
+  it("down 004: политика и права на user_progress удаляются, права 003 остаются", async () => {
     await migrate(testDb.url, "down", 1);
+    try {
+      const policies = await db.query("select 1 from pg_policies where tablename = 'user_progress'");
+
+      expect(policies.rowCount).toBe(0);
+      expect(await privilege(`has_column_privilege('${APP_DB_ROLE}', 'user_progress', 'user_id', 'SELECT')`)).toBe(false);
+      expect(await privilege(`has_table_privilege('${APP_DB_ROLE}', 'user_stats', 'SELECT')`)).toBe(true);
+    } finally {
+      await migrate(testDb.url, "up");
+    }
+  });
+
+  it("down 004 + 003 убирает политики, права и функцию, но оставляет роль; up возвращает всё", async () => {
+    await migrate(testDb.url, "down", 2);
     try {
       const policies = await db.query("select 1 from pg_policies where schemaname = 'public'");
       const grants = await db.query("select 1 from information_schema.role_table_grants where grantee = $1", [APP_DB_ROLE]);

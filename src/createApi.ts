@@ -8,8 +8,10 @@ import { notFound } from "./middlewares/notFound";
 import { createRateLimit } from "./middlewares/rateLimit";
 import type { Db } from "./plugins/db";
 import { createAuthRouter } from "./routes/auth.routes";
+import { createCoursesRouter } from "./routes/courses.routes";
 import { createHealthRouter } from "./routes/health.routes";
 import { createAuthService } from "./services/auth.service";
+import { createCoursesService } from "./services/courses.service";
 
 export type ApiConfig = {
   /** Разрешённые origins фронтенда (точное совпадение). */
@@ -43,14 +45,16 @@ export function createApi(config: ApiConfig): Express {
   app.use("/health", createHealthRouter(config.db, config.healthDbTimeoutMs ?? 2000));
 
   const authService = createAuthService(config.db, config.auth);
+  const requireAuth = createRequireAuth(config.auth.jwtSecret, authService.userExists);
   app.use(
     "/auth",
     createAuthRouter({
       service: authService,
-      requireAuth: createRequireAuth(config.auth.jwtSecret, authService.userExists),
+      requireAuth,
       credentialsLimit: createRateLimit(config.rateLimit?.authPerMinute ?? 10),
     }),
   );
+  app.use("/courses", createCoursesRouter({ service: createCoursesService(config.db), requireAuth }));
 
   app.use(notFound);
   app.use(errorHandler);

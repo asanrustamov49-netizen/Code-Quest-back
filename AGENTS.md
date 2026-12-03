@@ -5,7 +5,7 @@ CodeQuest — игровая платформа для изучения прог
 
 Это **отдельный репозиторий backend**. Frontend (Next.js, Vercel) и mobile (Flutter) живут в своих репозиториях и общаются с API только по REST. Контракт для них — [docs/API.md](docs/API.md): любое изменение эндпоинта сначала фиксируется там.
 
-**Выполнено:** B0 (каркас), B1 (БД, миграции, seed, CORS), исправления по аудиту B1 (B1.1, B1.2), B2 (авторизация) и B2.1 (роль приложения `codequest_app` и RLS-политики, миграция 003; применено на Supabase). Следующая задача — B3 (курсы).
+**Выполнено:** B0 (каркас), B1 (БД, миграции, seed, CORS), исправления по аудиту B1 (B1.1, B1.2), B2 (авторизация) и B2.1 (роль приложения `codequest_app` и RLS-политики, миграция 003; применено на Supabase), B3 (курсы и карта прогресса, миграция 004). Следующая задача — B4 (уроки и задания).
 
 Полное техническое задание продукта — [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md).
 
@@ -49,15 +49,15 @@ backend/
 │   ├── index.ts          env → пул БД → проверка БД → createApi → listen; SIGTERM/SIGINT
 │   ├── createApi.ts      createApi({ corsOrigins, db, auth, … }) — сборка приложения без listen (импортируют тесты)
 │   ├── config/           env.ts, zod.ts (русская локаль zod)
-│   ├── routes/           health.routes.ts, auth.routes.ts
+│   ├── routes/           health.routes.ts, auth.routes.ts, courses.routes.ts
 │   ├── middlewares/      cors.ts, errorHandler.ts, notFound.ts, validate.ts, auth.ts (requireAuth), rateLimit.ts
-│   ├── controllers/      health.controller.ts, auth.controller.ts
-│   ├── schemas/          auth.schema.ts
-│   ├── types/            auth.ts, express.d.ts (req.user)
-│   ├── services/         auth.service.ts
+│   ├── controllers/      health.controller.ts, auth.controller.ts, courses.controller.ts
+│   ├── schemas/          auth.schema.ts, courses.schema.ts
+│   ├── types/            auth.ts, courses.ts, express.d.ts (req.user)
+│   ├── services/         auth.service.ts, courses.service.ts
 │   ├── plugins/          db.ts, logger.ts, jwt.ts, password.ts  (ai.ts — B8, sandbox/ — B6)
 │   └── utils/            AppError.ts
-├── migrations/           001_init.sql, 002_security_indexes.sql, 003_app_role_rls.sql — SQL-миграции node-pg-migrate
+├── migrations/           001_init.sql, 002_security_indexes.sql, 003_app_role_rls.sql, 004_courses_progress_read.sql — SQL-миграции node-pg-migrate
 ├── seeds/                index.ts (CLI), seedDatabase.ts, demo-user.ts, course-js.ts, achievements.ts, projects.ts, types.ts
 ├── scripts/              migrateDownGuard.ts — служебные CLI-проверки (не код API, в dist не попадают)
 ├── tests/                *.test.ts + helpers/ (testDatabase.ts, testApi.ts, runSeedCode.ts)
@@ -133,6 +133,12 @@ backend/
 - Пароль ≤ 72 байт UTF-8 (лимит bcrypt) — проверка в `schemas/auth.schema.ts`.
 - Rate limit: один экземпляр на register + login (общий счётчик), стоит до `validate`; ответ 429 — через `AppError` в общем формате, поэтому с CORS-заголовками.
 - Тесты API — `startTestApi()` из `tests/helpers/testApi.ts` (bcrypt cost 4, высокий лимит; тест лимита собирает своё приложение). `tests/authAppRole.test.ts` доказывает, что эндпоинты работают под `codequest_app`: без одного права роли эндпоинт падает.
+
+### B3 — курсы и карта прогресса
+- `GET /courses`, `GET /courses/:id` — оба за `requireAuth`; `requireAuth` создаётся в `createApi` один раз и передаётся во все роутеры.
+- Неопубликованные курсы отсекает сервис (`where is_published`): политика `content_read` пропускает весь контент.
+- `getLessonStatuses(lessons, completed)` в `courses.service.ts` — чистая функция над сквозным порядком уроков курса (модули по `position`, уроки по `position`) и множеством пройденных; её же использует B4 для `LESSON_LOCKED`. Пройденным считается только `status = 'completed'`.
+- Миграция 004: `SELECT (user_id, lesson_id, status)` на `user_progress` + политика `self_select`. Запись прогресса — в B5 отдельной миграцией.
 
 ### B1 — CORS
 - `middlewares/cors.ts` (пакет `cors`) подключён **первым** в `createApi`, поэтому CORS-заголовки есть и у ответов с ошибками.
