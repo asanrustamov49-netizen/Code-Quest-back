@@ -489,10 +489,10 @@ select relname, relrowsecurity, relforcerowsecurity, pg_get_userbyid(relowner) a
 - Тесты: `tests/projects.test.ts` (13), `tests/arena.test.ts` (8), `appRole` (права 010, своя/чужая строка, CHECK, откат 010), `seed` / `seedContent` / `sandbox` (задачи Arena и проекты через настоящую песочницу).
 - **Не применено на Supabase** (по указанию — без деплоя): миграция 010 и seed Arena. Проверен только пробный прогон Up 010 в `BEGIN … ROLLBACK` на Supabase: задание без урока и без `arena` → `23514`, задача Arena без урока вставляется; под `codequest_app` своя строка `user_projects` создаётся, блокируется (`for update`) и обновляется; чужая вставка, `DELETE`, чтение `result_url` → `42501`, чужой `UPDATE` — 0 строк; у ролей Data API прав нет; после ROLLBACK следов нет. **Применить перед демо:** `npm run migrate`, затем `npm run seed`.
 
-### B10. Документация API и деплой backend
+### B10. Документация API и деплой backend — код ✅ 2026-12-03, деплой — не выполнялся
 
-- [ ] `docs/API.md` — все эндпоинты, тела, коды ошибок (контракт для web и Flutter). Опционально: `swagger-ui-express` на `/docs`.
-- [ ] `helmet`, `trust proxy` (Render). **`trust proxy` обязателен:** без него rate limit на `/auth/*` видит IP прокси Render, и все пользователи делят один счётчик (10 попыток в минуту на всех). Значение — число прокси-хопов Render (проверить по документации), не `true`.
+- [x] `docs/API.md` — все эндпоинты, тела, коды ошибок (контракт для web и Flutter); «Запланировано» пуст. `swagger-ui-express` не добавлялся (опционально; контракт — API.md).
+- [x] `helmet`, `trust proxy` (Render) — сделано: `helmet()` после CORS; `TRUST_PROXY` (число хопов 0–10, обязательна в production, `true` не принимается). Значение для Render — `1`: **проверить при деплое** по документации Render и `npm run smoke`. **`trust proxy` обязателен:** без него rate limit на `/auth/*` видит IP прокси Render, и все пользователи делят один счётчик (10 попыток в минуту на всех). Значение — число прокси-хопов Render (проверить по документации), не `true`.
 - [ ] **CORS — только проверка production-конфигурации** (реализация — B1, проверка с auth — B2):
   - в Render `CORS_ORIGINS` = точный production-домен Vercel (и собственный домен, если есть); `localhost` — только если команда сознательно оставляет его для отладки;
   - preview-деплои Vercel имеют меняющиеся URL и **не** разрешены (wildcard запрещён); если preview нужен для демо — добавить его конкретный URL;
@@ -501,7 +501,7 @@ select relname, relrowsecurity, relforcerowsecurity, pg_get_userbyid(relowner) a
   - в браузере на production URL фронта: логин и загрузка курса без CORS-ошибок в консоли.
 - [ ] Render: переменные — `APP_DATABASE_URL` (роль `codequest_api`, обязательна в production), `JWT_SECRET`, `CORS_ORIGINS`; `DATABASE_URL` (владелец) нужна только для `npm run migrate` / `seed`.
 - [ ] Render: build `npm ci && npm run build`, start `npm start`, health-check `/health`. Миграции — **отдельно**, не при каждом старте API: Pre-Deploy Command `npm run migrate` (проверить доступность этой настройки на выбранном тарифе Render; иначе — запуск `npm run migrate` вручную с машины разработчика против production `DATABASE_URL`). Seed production — вручную `npm run seed` (нужны devDependencies: `tsx`).
-- [ ] Закрепить версию Node в `package.json` → `engines` (из B0: dev-скрипт требует Node 22.9+, проверено на 25.2; с B6 песочнице нужны `--permission`, `vm.constants.DONT_CONTEXTIFY` и удаление типов у `.ts` — проверить минимальную версию) и выставить ту же версию на Render. Прогнать `tests/sandbox.test.ts` на Linux.
+- [x] Закрепить версию Node в `package.json` → `engines` — `>=22.13.0` (по документации Node: `--permission` стабилен с 22.13, `DONT_CONTEXTIFY` — с 22.8, `--env-file-if-exists` — с 22.9). **Не проверено** на 22.x — только на 25.2. Осталось при деплое: та же версия на Render и `tests/sandbox.test.ts` на Linux. Было: (из B0: dev-скрипт требует Node 22.9+, проверено на 25.2; с B6 песочнице нужны `--permission`, `vm.constants.DONT_CONTEXTIFY` и удаление типов у `.ts` — проверить минимальную версию) и выставить ту же версию на Render. Прогнать `tests/sandbox.test.ts` на Linux.
 - [ ] **Supabase — какое подключение:**
   - `npm run migrate` — **прямое подключение** (`db.<ref>.supabase.co:5432`, по умолчанию только IPv6) или **session pooler** (`<region>.pooler.supabase.com:5432`, есть IPv4). **Не** transaction pooler (порт `6543`): node-pg-migrate держит advisory lock и транзакцию на всю сессию.
   - API на Render — тоже session pooler (у Render нет исходящего IPv6). Проверить вживую.
@@ -513,7 +513,7 @@ select relname, relrowsecurity, relforcerowsecurity, pg_get_userbyid(relowner) a
   - Если права вернулись на новые таблицы — добавить в миграцию явный `REVOKE` и для них.
 - [ ] Supabase: SSL в коде не настраивается — режим задаётся параметром `sslmode` в `DATABASE_URL` (драйвер `pg`). **Проверено 2026-12-03:** `verify-full` / `require` → `SELF_SIGNED_CERT_IN_CHAIN`; работает `sslmode=require&uselibpqcompat=true` (шифрование без проверки сертификата, так сейчас в `.env`). Осталось: скачать CA Supabase (Dashboard → Settings → Database → SSL) и перейти на `sslmode=verify-full&sslrootcert=<путь>` локально и на Render.
 - [ ] **Проверить** холодный старт бесплатного Render (засыпает после простоя): либо платный инстанс на время демо, либо внешний ping `/health` раз в 10 мин — критерий 9 «без ручного запуска».
-- [ ] Smoke-скрипт `backend/scripts/smoke.ts`: register → login → courses → submit code → stats против production URL.
+- [x] Smoke-скрипт `scripts/smoke.ts` (`npm run smoke -- <api> [<frontend>]`): health → CORS preflight (свой / чужой origin) → register → login → courses → submit code → stats → progress / achievements / projects / arena → mentor hint. Проверен тестом против настоящего HTTP-сервера на PGlite (`tests/smoke.test.ts`). **Против production не запускался** — деплоя нет.
 
 ### Открытые вопросы backend
 

@@ -5,7 +5,7 @@ CodeQuest — игровая платформа для изучения прог
 
 Это **отдельный репозиторий backend**. Frontend (Next.js, Vercel) и mobile (Flutter) живут в своих репозиториях и общаются с API только по REST. Контракт для них — [docs/API.md](docs/API.md): любое изменение эндпоинта сначала фиксируется там.
 
-**Выполнено:** B0 (каркас), B1 (БД, миграции, seed, CORS), исправления по аудиту B1 (B1.1, B1.2), B2 (авторизация) и B2.1 (роль приложения `codequest_app` и RLS-политики, миграция 003; применено на Supabase), B3 (курсы и карта прогресса, миграция 004), B4 (уроки и задания без кода, миграция 005), B5 (прогресс, миграция 006), B6 (песочница для кода, миграция 007), B7 (XP, уровни, серия, достижения, миграция 008), B8 (AI-наставник, миграция 009), B9 (мини-проекты и Code Arena, миграция 010). Следующая задача — B10 (документация API и деплой).
+**Выполнено:** B0 (каркас), B1 (БД, миграции, seed, CORS), исправления по аудиту B1 (B1.1, B1.2), B2 (авторизация) и B2.1 (роль приложения `codequest_app` и RLS-политики, миграция 003; применено на Supabase), B3 (курсы и карта прогресса, миграция 004), B4 (уроки и задания без кода, миграция 005), B5 (прогресс, миграция 006), B6 (песочница для кода, миграция 007), B7 (XP, уровни, серия, достижения, миграция 008), B8 (AI-наставник, миграция 009), B9 (мини-проекты и Code Arena, миграция 010), код B10 (helmet, `TRUST_PROXY`, `engines`, smoke-скрипт). Осталось — деплой (B10, Render + миграция 010 и seed на Supabase).
 
 Полное техническое задание продукта — [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md).
 
@@ -37,8 +37,9 @@ CodeQuest — игровая платформа для изучения прог
 | bcryptjs | 3.0 | хеш паролей (`plugins/password.ts`) |
 | express-rate-limit | 8.7 | лимит на `/auth/register` + `/auth/login` и `/mentor/*` (`middlewares/rateLimit.ts`) |
 | @anthropic-ai/sdk | 1.16 | Claude API для AI-наставника (`plugins/ai.ts`) |
+| helmet | 8.3 | заголовки безопасности (`createApi.ts`) |
 
-**Запланировано (ещё не установлено):** helmet (B10). Деплой — Render, БД — PostgreSQL на Supabase (только как хостинг БД).
+Деплой — Render, БД — PostgreSQL на Supabase (только как хостинг БД).
 
 ## Структура
 
@@ -60,7 +61,7 @@ backend/
 │   └── utils/            AppError.ts
 ├── migrations/           001_init.sql, 002_security_indexes.sql, 003_app_role_rls.sql, 004_courses_progress_read.sql, 005_submissions_insert.sql, 006_progress_write.sql, 007_submissions_result.sql, 008_gamification.sql, 009_hint_usage_insert.sql, 010_projects_arena.sql — SQL-миграции node-pg-migrate
 ├── seeds/                index.ts (CLI), seedDatabase.ts, demo-user.ts, course-js.ts, hints.ts (подсказки без AI), arena.ts (задачи Code Arena), achievements.ts, projects.ts, types.ts
-├── scripts/              migrateDownGuard.ts — служебные CLI-проверки (не код API, в dist не попадают)
+├── scripts/              migrateDownGuard.ts, smoke.ts (`npm run smoke -- <url>`) — служебные CLI (не код API, в dist не попадают)
 ├── tests/                *.test.ts + helpers/ (testDatabase.ts, testApi.ts, runSeedCode.ts)
 ├── docs/                 PLAN.md, API.md
 ├── tsconfig.json         проверка типов: src + tests + seeds + scripts (без emit)
@@ -190,6 +191,12 @@ backend/
 - **Задача Arena — `exercises.arena = true` и `lesson_id IS NULL`** (CHECK из миграции 010 не даёт заданию без урока быть не-Arena). Всё, что читает `lesson_id`, обязано учитывать `null`: `assertLessonOpen(…, null)` пропускает проверку, submit не трогает прогресс уроков, наставник отвечает `MENTOR_DISABLED`.
 - **Разбор (`GET /exercises/:id/review`) — единственное место, где клиенту уходят `answer` и скрытые тесты**, и только для `arena` после верной попытки или 3 попыток (`REVIEW_AFTER_ATTEMPTS`). Для заданий уроков разбора нет.
 - Миграция 010: `exercises.lesson_id` nullable + CHECK; `user_projects.submitted_code`; права и политики на `user_projects` (без DELETE, `result_url` не выдан).
+
+### B10 — подготовка к деплою
+- `helmet()` — сразу после CORS: заголовки безопасности на всех ответах, включая ошибки (`tests/health.test.ts`).
+- **`trust proxy` — только числом хопов** (`ApiConfig.trustProxy`, env `TRUST_PROXY`, обязательна в production). `true` запрещён: клиент подделал бы IP через `X-Forwarded-For` и обошёл rate limit. По умолчанию 0 — заголовок игнорируется.
+- `engines.node >= 22.13.0` (выведено по документации Node; проверено только на 25.2).
+- `scripts/smoke.ts` — `runSmoke(url, origin?)` по HTTP; тест `tests/smoke.test.ts` гоняет его против настоящего сервера на засеянной PGlite.
 
 ### B1 — CORS
 - `middlewares/cors.ts` (пакет `cors`) подключён **первым** в `createApi`, поэтому CORS-заголовки есть и у ответов с ошибками.

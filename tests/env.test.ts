@@ -108,6 +108,7 @@ describe("parseEnv: APP_DATABASE_URL (подключение API ролью пр
       CORS_ORIGINS: "https://codequest.vercel.app",
       APP_DATABASE_URL: APP_URL,
       JWT_SECRET,
+      TRUST_PROXY: "1",
     });
 
     expect(env.APP_DATABASE_URL).toBe(APP_URL);
@@ -168,7 +169,7 @@ describe("parseEnv: CORS_ORIGINS", () => {
 
   it("в production принимает явный список", () => {
     const env = parseEnv(
-      envWith({ NODE_ENV: "production", CORS_ORIGINS: "https://codequest.vercel.app", APP_DATABASE_URL: APP_URL }),
+      envWith({ NODE_ENV: "production", CORS_ORIGINS: "https://codequest.vercel.app", APP_DATABASE_URL: APP_URL, TRUST_PROXY: "1" }),
     );
 
     expect(env.CORS_ORIGINS).toEqual(["https://codequest.vercel.app"]);
@@ -188,6 +189,27 @@ describe("parseEnv: CORS_ORIGINS", () => {
     ["только пробелы", "   "],
   ])("отклоняет: %s (%s)", (_name, value) => {
     expect(() => parseEnv(envWith({ CORS_ORIGINS: value }))).toThrow(/CORS_ORIGINS/);
+  });
+});
+
+describe("parseEnv: TRUST_PROXY (B10)", () => {
+  const production = { NODE_ENV: "production", CORS_ORIGINS: "https://codequest.vercel.app", APP_DATABASE_URL: APP_URL };
+
+  it("вне production необязательна: по умолчанию 0 (X-Forwarded-For не учитывается)", () => {
+    expect(parseEnv(envWith()).TRUST_PROXY).toBe(0);
+  });
+
+  it("в production обязательна", () => {
+    expect(() => parseEnv(envWith(production))).toThrow(/TRUST_PROXY.*production/);
+  });
+
+  it("число прокси-хопов 0–10", () => {
+    expect(parseEnv(envWith({ ...production, TRUST_PROXY: "1" })).TRUST_PROXY).toBe(1);
+    expect(parseEnv(envWith({ TRUST_PROXY: "0" })).TRUST_PROXY).toBe(0);
+  });
+
+  it.each(["true", "-1", "1.5", "11"])("отклоняет %s (в том числе true: им клиент подделал бы свой IP)", (value) => {
+    expect(() => parseEnv(envWith({ TRUST_PROXY: value }))).toThrow(/TRUST_PROXY/);
   });
 });
 

@@ -32,14 +32,14 @@ Backend отвечает за:
 | Часть | Технология |
 |---|---|
 | Runtime / язык | Node.js, TypeScript 7 |
-| HTTP | Express 5, `cors` |
+| HTTP | Express 5, `cors`, `helmet` (заголовки безопасности) |
 | Валидация | zod 4 |
 | БД | PostgreSQL (хостинг — Supabase, только как БД), драйвер `pg`, миграции `node-pg-migrate` (SQL-файлы) |
 | AI-наставник | Claude API, `@anthropic-ai/sdk` (модель `claude-haiku-5-5`, необязательно) |
 | Тесты | vitest, supertest, PGlite (PostgreSQL в WASM) |
 | Деплой | Render (API), Supabase (БД) |
 
-Запланировано: `helmet` (B10). Точные версии — в [AGENTS.md](AGENTS.md#стек).
+Точные версии — в [AGENTS.md](AGENTS.md#стек).
 
 ## Архитектура
 
@@ -70,7 +70,7 @@ tests/               интеграционные тесты
 
 ## Требования
 
-- Node.js 22.9+ (нужен флаг `--env-file-if-exists`; проект проверен на Node 25.2). Версия в `engines` пока не закреплена. Песочница (B6) дополнительно требует флаг `--permission` и `vm.constants.DONT_CONTEXTIFY`, а в dev/тестах — встроенное удаление типов у `.ts`: проверено только на Node 25.2; минимальную версию закрепить в B10.
+- Node.js **22.13+** (`engines` в `package.json`). Почему: `--env-file-if-exists` — с 22.9, `vm.constants.DONT_CONTEXTIFY` — с 22.8, `--permission` без пометки experimental — с 22.13; в dev/тестах песочница исполняет `runner.ts` встроенным удалением типов. Нижняя граница выведена по документации Node; **запуск проверен только на Node 25.2** — на Render выставить ту же версию и прогнать `tests/sandbox.test.ts` на Linux.
 - npm
 - PostgreSQL — для запуска API (локальный сервер или Supabase). **Для тестов не нужен**: они поднимают PostgreSQL в WASM (PGlite).
 
@@ -159,6 +159,7 @@ $env:ALLOW_PRODUCTION_MIGRATE_DOWN = "yes"; npm run migrate:down; Remove-Item En
 | `JWT_SECRET` | да (для API) | — | секрет подписи JWT (HS256), от 32 символов. Смена секрета разлогинивает всех |
 | `JWT_EXPIRES_IN` | нет | `7d` | срок жизни токена: число + `s`/`m`/`h`/`d` (`15m`, `12h`, `7d`) |
 | `DEMO_USER_PASSWORD` | нет (только `npm run seed`) | — | пароль демо-аккаунта `demo@codequest.dev`, от 8 символов; пусто — аккаунт не создаётся |
+| `TRUST_PROXY` | в production — да | `0` (вне production) | число прокси перед API (Express `trust proxy`, 0–10): IP клиента для rate limit берётся из `X-Forwarded-For`. На Render — `1`. `true` не принимается: с ним клиент подделал бы IP заголовком |
 | `ANTHROPIC_API_KEY` | нет | — | ключ Claude API для AI-наставника (модель `claude-haiku-5-5`). Пусто — `/mentor/hint` отдаёт заранее написанные подсказки, `/mentor/explain` отвечает `503 MENTOR_UNAVAILABLE`. Ключ не логируется |
 
 **CORS:** разрешены только точные origins из `CORS_ORIGINS`, без `*` и без credentials (авторизация — Bearer-токен, не cookies). Origin пишется без пути, query, `#` и без `/` в конце — иначе приложение не стартует. Preview-домены Vercel автоматически **не** разрешаются.
@@ -173,7 +174,7 @@ $env:ALLOW_PRODUCTION_MIGRATE_DOWN = "yes"; npm run migrate:down; Remove-Item En
 - Пароли — bcrypt (`bcryptjs`, стоимость 10). bcrypt учитывает только 72 байта, поэтому пароль длиннее 72 байт UTF-8 отклоняется (≈36 символов кириллицы).
 - JWT HS256, в токене только `sub` = id пользователя; алгоритм при проверке зафиксирован. Refresh-токена и серверного выхода нет: выход — удаление токена на клиенте.
 - Неверный пароль и неизвестный email дают одинаковый `401 INVALID_CREDENTIALS`; для неизвестного email тоже выполняется сравнение bcrypt, чтобы время ответа не выдавало зарегистрированные адреса.
-- Rate limit: 10 запросов в минуту с IP, общий счётчик на register + login, в памяти процесса. **За прокси Render нужен `trust proxy`** (B10) — иначе все клиенты делят один счётчик.
+- Rate limit: 10 запросов в минуту с IP, общий счётчик на register + login, в памяти процесса. За прокси Render IP клиента берётся из `X-Forwarded-For` по `TRUST_PROXY` (в production обязательна): без неё все клиенты делили бы один счётчик.
 
 ## База данных
 
@@ -201,7 +202,7 @@ $env:ALLOW_PRODUCTION_MIGRATE_DOWN = "yes"; npm run migrate:down; Remove-Item En
 
 ## Зависимости
 
-- **Runtime:** `express` 5, `zod` 4, `pg`, `cors`, `node-pg-migrate`, `jsonwebtoken`, `bcryptjs`, `express-rate-limit`, `@anthropic-ai/sdk` (B8).
+- **Runtime:** `express` 5, `zod` 4, `pg`, `cors`, `node-pg-migrate`, `jsonwebtoken`, `bcryptjs`, `express-rate-limit`, `@anthropic-ai/sdk` (B8), `helmet` (B10).
 - **Dev:** `typescript` 7, `tsx`, `vitest`, `supertest`, `@electric-sql/pglite` + `@electric-sql/pglite-socket` (PostgreSQL для тестов), `@types/*`.
 - **`overrides`** в `package.json`: `glob ^14.0.7`, `minimatch ^11.0.10`. Это транзитивные зависимости `node-pg-migrate@9`, который сам объявляет `glob ~13.0.0`; в ветках 13.x / 10.x нет исправлений для GHSA-qxr8-q827-836c, GHSA-g3hv-75wg-m249 и GHSA-c859-jr93-m5j4. С overrides `npm audit` показывал 0 уязвимостей (до B8); тесты и миграции up/down проверены. При обновлении `node-pg-migrate` overrides нужно пересмотреть — подробности в [docs/PLAN.md](docs/PLAN.md#открытые-вопросы-backend).
 - **`npm audit` после B8:** 2 уязвимости уровня moderate — `@stablelib/ed25519@1.0.3` (GHSA-x3ff-w252-2g7j, подделка подписи Ed25519) через `@anthropic-ai/sdk` → `standardwebhooks@1.4.1`. Этот код проверяет подписи вебхуков и в API не вызывается (мы только отправляем запросы в Messages API). `npm audit fix` не запускался — решение отложено (PLAN, открытые вопросы).
@@ -262,7 +263,13 @@ DROP ROLE codequest_rls_probe;
 
 ## Деплой (Render)
 
-Ещё не выполнялся (задача B10). Предполагаемая настройка: build — `npm ci && npm run build`, start — `npm start`, health check — `/health`, миграции — отдельной командой `npm run migrate` (Pre-Deploy Command или вручную). Переменные задаются в настройках сервиса на Render.
+**Ещё не выполнялся.** Код к деплою готов (B10): `helmet`, `TRUST_PROXY`, `engines`, smoke-скрипт. Порядок:
+
+1. **База (Supabase), с машины разработчика** — владельцем таблиц (`DATABASE_URL`, session pooler): `npm run migrate`, затем `npm run seed`. На момент B10 на Supabase применены 001–009; 010 (проекты и Arena) — ещё нет.
+2. **Render → Web Service** из этого репозитория: build — `npm ci && npm run build`, start — `npm start`, health check — `/health`, версия Node — 22.13+ (та же, что проверена; см. «Требования»).
+3. **Переменные на Render:** `NODE_ENV=production`, `APP_DATABASE_URL` (роль `codequest_api`, session pooler — у Render нет исходящего IPv6), `JWT_SECRET`, `CORS_ORIGINS` (точный домен Vercel), `TRUST_PROXY=1`, `ANTHROPIC_API_KEY` (необязательно). `DATABASE_URL` владельца на Render **не нужна**: миграции и seed выполняются отдельно (п. 1). Если используется Pre-Deploy Command `npm run migrate`, `DATABASE_URL` понадобится и там.
+4. **Проверка:** `npm run smoke -- https://<api>.onrender.com https://<frontend>.vercel.app` — health, CORS preflight (свой origin разрешён, чужой нет), регистрация, курс, решение кода, статистика, проекты, Arena, подсказка наставника. Скрипт создаёт пользователя `smoke-<время>@codequest.dev`; удалить: `delete from users where email like 'smoke-%@codequest.dev'` (владельцем БД).
+5. Бесплатный инстанс Render засыпает после простоя — на время демо платный инстанс или внешний ping `/health` раз в 10 минут.
 
 ## Ограничения MVP
 

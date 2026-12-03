@@ -75,3 +75,19 @@ describe("битый JSON в теле запроса", () => {
     expect(res.body.error.code).toBe("INVALID_JSON");
   });
 });
+
+describe("заголовки безопасности (helmet, B10)", () => {
+  it.each([
+    ["успешный ответ", "/health"],
+    ["ошибка", "/nope"],
+  ])("%s: nosniff, HSTS, запрет фреймов, без X-Powered-By; CORS не ломается", async (_name, path) => {
+    const res = await request(api.app).get(path).set("Origin", "http://localhost:3000");
+
+    expect(res.headers["x-content-type-options"]).toBe("nosniff");
+    expect(res.headers["strict-transport-security"]).toMatch(/max-age=\d+/);
+    expect(res.headers["x-frame-options"]).toBe("SAMEORIGIN");
+    expect(res.headers["content-security-policy"]).toContain("default-src 'self'");
+    expect(res.headers["x-powered-by"]).toBeUndefined();
+    expect(res.headers["access-control-allow-origin"]).toBe("http://localhost:3000");
+  });
+});

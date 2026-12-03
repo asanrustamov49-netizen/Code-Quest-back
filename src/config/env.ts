@@ -62,11 +62,21 @@ const envSchema = z
     JWT_EXPIRES_IN: jwtExpiresInSchema.default("7d"),
     // Ключ Claude API для AI Mentor (B8). Не задан или пустой — наставник работает без AI
     // (заранее написанные подсказки). Значение в сообщения об ошибках не попадает.
+    // Сколько прокси стоит перед API (Express `trust proxy`): по нему берётся IP клиента из
+    // X-Forwarded-For для rate limit. 0 — не доверять заголовку (локально). На Render — 1.
+    TRUST_PROXY: z.coerce.number().int().min(0).max(10).optional(),
     ANTHROPIC_API_KEY: z.preprocess((value) => (typeof value === "string" && value.trim() === "" ? undefined : value), z.string().optional()),
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV === "production" && env.CORS_ORIGINS === undefined) {
       ctx.addIssue({ code: "custom", path: ["CORS_ORIGINS"], message: "обязательна в production" });
+    }
+    if (env.NODE_ENV === "production" && env.TRUST_PROXY === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["TRUST_PROXY"],
+        message: "обязательна в production: число прокси перед API (на Render — 1), иначе rate limit видит один IP на всех",
+      });
     }
     if (env.NODE_ENV === "production" && env.APP_DATABASE_URL === undefined) {
       ctx.addIssue({
@@ -85,6 +95,7 @@ const envSchema = z
   .transform((env) => ({
     ...env,
     CORS_ORIGINS: env.CORS_ORIGINS ?? [DEV_DEFAULT_CORS_ORIGIN],
+    TRUST_PROXY: env.TRUST_PROXY ?? 0,
     // Вне production без отдельной строки API идёт по строке владельца; RLS всё равно действует,
     // потому что db.withUserContext переключает роль в codequest_app на каждую транзакцию.
     APP_DATABASE_URL: (env.APP_DATABASE_URL ?? env.DATABASE_URL) as string,

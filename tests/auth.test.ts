@@ -344,6 +344,26 @@ describe("rate limit на /auth/register и /auth/login", () => {
   });
 });
 
+describe("rate limit за прокси (trust proxy, B10)", () => {
+  const login = (app: ReturnType<typeof createApi>, ip: string) =>
+    request(app).post("/auth/login").set("X-Forwarded-For", ip).send({ email: "a@b.dev", password: "whatever-1" });
+
+  it("trustProxy = 1: у разных клиентов за прокси — разные счётчики", async () => {
+    const app = createApi(testApiConfig(api.db, { rateLimit: { authPerMinute: 1 }, trustProxy: 1 }));
+
+    expect((await login(app, "203.0.113.1")).status).not.toBe(429);
+    expect((await login(app, "203.0.113.2")).status).not.toBe(429);
+    expect((await login(app, "203.0.113.1")).status).toBe(429);
+  });
+
+  it("без trustProxy X-Forwarded-For не учитывается: подменой заголовка лимит не обойти", async () => {
+    const app = createApi(testApiConfig(api.db, { rateLimit: { authPerMinute: 1 } }));
+
+    expect((await login(app, "203.0.113.1")).status).not.toBe(429);
+    expect((await login(app, "203.0.113.2")).status).toBe(429);
+  });
+});
+
 describe("CORS вместе с авторизацией", () => {
   const FOREIGN = "https://evil.example.com";
 

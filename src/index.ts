@@ -24,6 +24,7 @@ async function main(): Promise<void> {
     corsOrigins: env.CORS_ORIGINS,
     db,
     auth: { jwtSecret: env.JWT_SECRET, jwtExpiresIn: env.JWT_EXPIRES_IN },
+    trustProxy: env.TRUST_PROXY,
     ...(env.ANTHROPIC_API_KEY ? { ai: createAi({ apiKey: env.ANTHROPIC_API_KEY }) } : {}),
   });
   logger.info(env.ANTHROPIC_API_KEY ? "AI Mentor: Claude API подключён" : "AI Mentor: без ANTHROPIC_API_KEY — только заранее написанные подсказки");

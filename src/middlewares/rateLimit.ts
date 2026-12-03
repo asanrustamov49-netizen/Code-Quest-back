@@ -12,8 +12,8 @@ export type RateLimitOptions = {
  * Лимит запросов за минуту (по умолчанию — с одного IP). Один экземпляр = один счётчик:
  * повесьте его на несколько маршрутов, чтобы они делили лимит.
  *
- * Счётчик в памяти процесса (одного инстанса Render хватает). За прокси Render нужен
- * `app.set("trust proxy", …)` — иначе у всех клиентов будет один IP (B10).
+ * Счётчик в памяти процесса (одного инстанса Render хватает). IP клиента за прокси Render
+ * Express берёт из X-Forwarded-For по `ApiConfig.trustProxy` (env `TRUST_PROXY`).
  */
 export function createRateLimit(perMinute: number, options: RateLimitOptions = {}): RequestHandler {
   return rateLimit({

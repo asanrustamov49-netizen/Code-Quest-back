@@ -1,5 +1,6 @@
 import "./config/zod";
 import express, { type Express } from "express";
+import helmet from "helmet";
 import type { JwtExpiresIn } from "./config/env";
 import { createCors } from "./middlewares/cors";
 import { errorHandler } from "./middlewares/errorHandler";
@@ -55,6 +56,11 @@ export type ApiConfig = {
    * `index.ts` при заданном ANTHROPIC_API_KEY, тесты не должны случайно ходить в настоящий API.
    */
   ai?: AiClient;
+  /**
+   * Число прокси перед API (Express `trust proxy`): IP клиента для rate limit берётся из
+   * X-Forwarded-For только через столько прокси. По умолчанию 0 — заголовку не доверяем.
+   */
+  trustProxy?: number;
   /** Сколько `/health` ждёт ответа БД, мс (по умолчанию 2000). */
   healthDbTimeoutMs?: number;
   /** Текущее время для XP, серии и дневной цели (B7). По умолчанию `new Date()`; тесты подменяют. */
@@ -66,9 +72,13 @@ export function createApi(config: ApiConfig): Express {
   const app = express();
 
   app.disable("x-powered-by");
+  // Число хопов, а не `true`: с `true` клиент подделал бы IP заголовком X-Forwarded-For.
+  if (config.trustProxy) app.set("trust proxy", config.trustProxy);
 
   // CORS — первым, чтобы и ответы с ошибками (400/401/404/429/500) были доступны фронтенду.
   app.use(createCors(config.corsOrigins));
+  // Заголовки безопасности (nosniff, HSTS, запрет фреймов и т. п.) — на всех ответах, включая ошибки.
+  app.use(helmet());
   app.use(express.json({ limit: "100kb" }));
 
   app.use("/health", createHealthRouter(config.db, config.healthDbTimeoutMs ?? 2000));
