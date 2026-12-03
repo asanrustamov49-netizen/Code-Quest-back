@@ -5,7 +5,7 @@ CodeQuest — игровая платформа для изучения прог
 
 Это **отдельный репозиторий backend**. Frontend (Next.js, Vercel) и mobile (Flutter) живут в своих репозиториях и общаются с API только по REST. Контракт для них — [docs/API.md](docs/API.md): любое изменение эндпоинта сначала фиксируется там.
 
-**Выполнено:** B0 (каркас), B1 (БД, миграции, seed, CORS), исправления по аудиту B1 (B1.1, B1.2), B2 (авторизация) и B2.1 (роль приложения `codequest_app` и RLS-политики, миграция 003; применено на Supabase), B3 (курсы и карта прогресса, миграция 004). Следующая задача — B4 (уроки и задания).
+**Выполнено:** B0 (каркас), B1 (БД, миграции, seed, CORS), исправления по аудиту B1 (B1.1, B1.2), B2 (авторизация) и B2.1 (роль приложения `codequest_app` и RLS-политики, миграция 003; применено на Supabase), B3 (курсы и карта прогресса, миграция 004), B4 (уроки и задания без кода, миграция 005). Следующая задача — B5 (прогресс).
 
 Полное техническое задание продукта — [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md).
 
@@ -49,15 +49,15 @@ backend/
 │   ├── index.ts          env → пул БД → проверка БД → createApi → listen; SIGTERM/SIGINT
 │   ├── createApi.ts      createApi({ corsOrigins, db, auth, … }) — сборка приложения без listen (импортируют тесты)
 │   ├── config/           env.ts, zod.ts (русская локаль zod)
-│   ├── routes/           health.routes.ts, auth.routes.ts, courses.routes.ts
+│   ├── routes/           health.routes.ts, auth.routes.ts, courses.routes.ts, lessons.routes.ts, exercises.routes.ts
 │   ├── middlewares/      cors.ts, errorHandler.ts, notFound.ts, validate.ts, auth.ts (requireAuth), rateLimit.ts
-│   ├── controllers/      health.controller.ts, auth.controller.ts, courses.controller.ts
-│   ├── schemas/          auth.schema.ts, courses.schema.ts
-│   ├── types/            auth.ts, courses.ts, express.d.ts (req.user)
-│   ├── services/         auth.service.ts, courses.service.ts
+│   ├── controllers/      health.controller.ts, auth.controller.ts, courses.controller.ts, lessons.controller.ts, exercises.controller.ts
+│   ├── schemas/          params.schema.ts (idParamsSchema), auth.schema.ts, courses.schema.ts, exercises.schema.ts
+│   ├── types/            auth.ts, courses.ts, exercises.ts, express.d.ts (req.user)
+│   ├── services/         auth.service.ts, courses.service.ts, lessons.service.ts, exercises.service.ts, checkers/ (проверка ответов без кода)
 │   ├── plugins/          db.ts, logger.ts, jwt.ts, password.ts  (ai.ts — B8, sandbox/ — B6)
 │   └── utils/            AppError.ts
-├── migrations/           001_init.sql, 002_security_indexes.sql, 003_app_role_rls.sql, 004_courses_progress_read.sql — SQL-миграции node-pg-migrate
+├── migrations/           001_init.sql, 002_security_indexes.sql, 003_app_role_rls.sql, 004_courses_progress_read.sql, 005_submissions_insert.sql — SQL-миграции node-pg-migrate
 ├── seeds/                index.ts (CLI), seedDatabase.ts, demo-user.ts, course-js.ts, achievements.ts, projects.ts, types.ts
 ├── scripts/              migrateDownGuard.ts — служебные CLI-проверки (не код API, в dist не попадают)
 ├── tests/                *.test.ts + helpers/ (testDatabase.ts, testApi.ts, runSeedCode.ts)
@@ -139,6 +139,13 @@ backend/
 - Неопубликованные курсы отсекает сервис (`where is_published`): политика `content_read` пропускает весь контент.
 - `getLessonStatuses(lessons, completed)` в `courses.service.ts` — чистая функция над сквозным порядком уроков курса (модули по `position`, уроки по `position`) и множеством пройденных; её же использует B4 для `LESSON_LOCKED`. Пройденным считается только `status = 'completed'`.
 - Миграция 004: `SELECT (user_id, lesson_id, status)` на `user_progress` + политика `self_select`. Запись прогресса — в B5 отдельной миграцией.
+
+### B4 — уроки и задания
+- `GET /lessons/:id`, `GET /exercises/:id`, `POST /exercises/:id/submit` — за `requireAuth`. Доступ к уроку — `getLessonAccess(client, userId, lessonId)` из `courses.service.ts` (те же правила, что в карте): нет урока / курс не опубликован → 404, `locked` → `403 LESSON_LOCKED`. Проверка — на всех трёх эндпоинтах, иначе замок обходится по id задания.
+- **Утечка ответов.** Политика `content_read` даёт роли всю строку `exercises`, поэтому защита — только в сервисе: GET выбирает `EXERCISE_COLUMNS` (без `answer`), `toExercise` берёт из `options` только `choices` (там же будут подсказки B8), из `tests` — только открытые. `answer` читается только в submit. Сообщения о неверном ответе правильный ответ не раскрывают. Тест ищет маркер `SECRET_` во всех ответах.
+- `services/checkers/`: чистые функции и zod-схемы ответа по типу (`choice`/`concept` — `{ index }`, `fill_blank` — `{ values }`, `predict_output` — `{ output }`); форма ответа клиента совпадает с форматом `answer` в `seeds/types.ts`. `tests/checkers.test.ts` прогоняет все не-кодовые задания seed-курса.
+- Submit — одна транзакция `withUserContext`: задание → доступ → тип (`code`/`fix_bug` → `501 NOT_IMPLEMENTED` до B6, без записи) → форма ответа (`400` с `path` `body.answer…`) → проверка → `insert into submissions` (каждая попытка). Без `RETURNING`: у роли нет SELECT на `submissions`. Сюда же встанут B5 (завершение урока) и B7 (XP).
+- Миграция 005: `INSERT (user_id, exercise_id, answer, status)` на `submissions` + политика `self_insert` (`WITH CHECK`). `result` — B6, `used_hint` — B8.
 
 ### B1 — CORS
 - `middlewares/cors.ts` (пакет `cors`) подключён **первым** в `createApi`, поэтому CORS-заголовки есть и у ответов с ошибками.

@@ -356,7 +356,17 @@ select relname, relrowsecurity, relforcerowsecurity, pg_get_userbyid(relowner) a
 - `POST /exercises/:id/submit { answer }` → `{ data: { status, passed, feedback, tests?, xpAwarded, levelUp?, newAchievements[] } }`
 - `checkAnswer(exercise, answer): Promise<CheckResult>` — диспетчер по `type`; `code`/`fix_bug` → sandbox (B6).
 
-- [ ] Тесты: правильный/неправильный ответ для каждого не-кодового типа; в `GET` нет поля `answer`; закрытый урок → 403; `fill_blank` нормализует пробелы.
+- [x] Тесты: правильный/неправильный ответ для каждого не-кодового типа; в `GET` нет поля `answer`; закрытый урок → 403; `fill_blank` нормализует пробелы.
+
+**Выполнено (2026-12-03):**
+- Контракт — docs/API.md, раздел «Уроки и задания». `Exercise` отдаёт `choices` (только варианты из `options`) и открытые `tests`; ответы, подсказки и скрытые тесты не отдаются. Замок (`403 LESSON_LOCKED`) и `404` для черновиков — на всех трёх эндпоинтах.
+- Форма `answer` в submit совпадает с форматом `exercises.answer` из seed: `{ index }`, `{ values }`, `{ output }`. Неверная форма → `400` (`body.answer…`), неверное значение → `failed`. `fill_blank`: обрезка краёв и схлопывание пробелов, регистр важен; `predict_output`: `\r\n`, хвостовые пробелы и пустые строки по краям не учитываются.
+- Каждая попытка пишется в `submissions`. `xpAwarded: 0` и `newAchievements: []` — до B7; прогресс урока — B5.
+- **Временно до B6:** submit для `code` / `fix_bug` → `501 NOT_IMPLEMENTED` (попытка не сохраняется); GET для них работает (стартовый код и открытые тесты).
+- `concept.ts` отдельным файлом не заведён: `concept` проверяется тем же чекером, что `choice` (`{ index }`).
+- Миграция 005 (`005_submissions_insert.sql`): `GRANT INSERT (user_id, exercise_id, answer, status) ON submissions` + политика `self_insert` `TO codequest_app`; SELECT нет.
+- Тесты: `tests/exercises.test.ts` (своя фикстура с маркерами `SECRET_`; без `INSERT` на `submissions` → 500), `tests/checkers.test.ts` (все не-кодовые задания seed-курса принимают свой эталон), `tests/appRole.test.ts` (права, политика и откат 005). `npm test` 334, `typecheck`, `build` — 0.
+- Supabase: пробный прогон Up 005 в `BEGIN … ROLLBACK` (своя попытка пишется, чужая и SELECT → `42501`), затем `npm run migrate` → `005_submissions_insert`. Под `codequest_api`: `GET /lessons/1` 200 без ответов, submit choice → `failed` / `passed`, code → 501, закрытый урок 403, неверная форма 400, попытки записаны; тестовый пользователь удалён.
 
 ### B5. Прогресс
 

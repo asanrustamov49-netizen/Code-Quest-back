@@ -69,6 +69,39 @@ async function completedLessonIds(client: PoolClient, userId: string): Promise<S
   return new Set(rows.map((row) => row.lesson_id));
 }
 
+export type LessonAccess = { courseId: number; moduleId: number; status: LessonStatus };
+
+/**
+ * Статус урока для пользователя (внутри `withUserContext`). `null` — урока нет или его курс
+ * не опубликован. Порядок и правила — те же, что в карте курса (`getLessonStatuses`).
+ */
+export async function getLessonAccess(client: PoolClient, userId: string, lessonId: number): Promise<LessonAccess | null> {
+  const target = await client.query<{ course_id: number; module_id: number }>(
+    `select m.course_id, l.module_id
+       from lessons l
+       join modules m on m.id = l.module_id
+       join courses c on c.id = m.course_id
+      where l.id = $1 and c.is_published`,
+    [lessonId],
+  );
+  const row = target.rows[0];
+  if (!row) return null;
+
+  const { rows: lessons } = await client.query<{ id: number; prerequisite_lesson_id: number | null }>(
+    `select l.id, l.prerequisite_lesson_id
+       from lessons l
+       join modules m on m.id = l.module_id
+      where m.course_id = $1
+      order by m.position, m.id, l.position, l.id`,
+    [row.course_id],
+  );
+  const statuses = getLessonStatuses(
+    lessons.map((l) => ({ id: l.id, prerequisiteLessonId: l.prerequisite_lesson_id })),
+    await completedLessonIds(client, userId),
+  );
+  return { courseId: row.course_id, moduleId: row.module_id, status: statuses.get(lessonId)! };
+}
+
 export function createCoursesService(db: Db) {
   async function listCourses(userId: string): Promise<CourseSummary[]> {
     return db.withUserContext(userId, async (client) => {

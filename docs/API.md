@@ -51,11 +51,13 @@ Stack trace и внутренние тексты ошибок в ответ ни
 | 400 | `VALIDATION_ERROR` | params/query/body не прошли zod-схему эндпоинта (middleware `validate`) | массив `{ path, message }`, `path` вида `body.name`, `params.id`, `query.page` |
 | 401 | `UNAUTHORIZED` | нет заголовка `Authorization: Bearer`, токен поддельный, просрочен или пользователь удалён | нет |
 | 401 | `INVALID_CREDENTIALS` | неверный email или пароль при входе (одно сообщение для обоих случаев) | нет |
+| 403 | `LESSON_LOCKED` | урок закрыт: не пройден предыдущий урок или prerequisite | нет |
 | 404 | `NOT_FOUND` | нет такого маршрута (или метода на маршруте); нет запрошенного объекта (например, курса) | нет |
 | 409 | `EMAIL_TAKEN` | регистрация с email, который уже занят | нет |
 | 413 | `PAYLOAD_TOO_LARGE` | тело больше 100 КБ | нет |
 | 429 | `RATE_LIMITED` | превышен лимит запросов (см. раздел «Лимиты») | нет |
 | 500 | `INTERNAL_ERROR` | непредвиденная ошибка сервера; подробности — только в логах | нет |
+| 501 | `NOT_IMPLEMENTED` | возможность ещё не реализована (сейчас — проверка `code` / `fix_bug` до B6) | нет |
 | 503 | `SERVICE_UNAVAILABLE` | `/health`: база данных не ответила | нет |
 
 Тексты `details[].message` у `VALIDATION_ERROR` — на русском (zod 4, локаль `ru`). Клиент опирается на `code` и `path`, текст можно показывать пользователю.
@@ -278,13 +280,91 @@ curl -X POST http://localhost:4000/health -H "Content-Type: application/json" -d
 
 Ошибки: `400 VALIDATION_ERROR` (`id` не целое положительное), `401 UNAUTHORIZED`, `404 NOT_FOUND` (курса нет или он не опубликован).
 
+## Уроки и задания (реализовано в B4)
+
+Все эндпоинты 🔒. Урок и его задания доступны, только если урок открыт для пользователя (статус `completed` или `current`, правила — в разделе «Курсы и карта прогресса»). Закрытый урок → `403 LESSON_LOCKED`. Урок или задание неопубликованного курса, как и несуществующий id, → `404 NOT_FOUND`. `id` — целое положительное число, иначе `400 VALIDATION_ERROR`.
+
+Правильные ответы, эталонные решения, подсказки и скрытые тесты **никогда** не отдаются клиенту.
+
+### Объекты
+
+**Exercise**
+
+```json
+{
+  "id": 1, "lessonId": 1, "slug": "js-hello-choice", "type": "choice", "position": 1, "xpReward": 5,
+  "prompt": "Какая команда выводит текст в консоль в JavaScript?",
+  "starterCode": null,
+  "choices": ["print(\"Привет\")", "console.log(\"Привет\")", "echo \"Привет\"", "System.out(\"Привет\")"],
+  "tests": null
+}
+```
+
+| Поле | Когда заполнено |
+|---|---|
+| `type` | `choice` \| `concept` \| `fill_blank` \| `predict_output` \| `code` \| `fix_bug` |
+| `starterCode` | `fill_blank` (код с пропусками `___`), `predict_output` (код, вывод которого надо предсказать), `code` / `fix_bug` (стартовый код); иначе `null` |
+| `choices` | `choice`, `concept` — варианты ответа; иначе `null` |
+| `tests` | `code`, `fix_bug` — только открытые тесты `[{ "name", "call", "expected" }]` (скрытые не передаются); иначе `null` |
+
+**Lesson**
+
+```json
+{
+  "id": 1, "courseId": 1, "moduleId": 1, "slug": "js-hello", "title": "Первая программа",
+  "position": 1, "xpReward": 10, "status": "current",
+  "contentMd": "# Первая программа\n…",
+  "exercises": [Exercise]
+}
+```
+
+- `contentMd` — теория в Markdown. `status` — `completed` или `current`. `exercises` — по `position`.
+
+### `GET /lessons/:id` 🔒
+
+**`200`:** `{ "data": Lesson }`.
+
+Ошибки: `400 VALIDATION_ERROR`, `401 UNAUTHORIZED`, `403 LESSON_LOCKED`, `404 NOT_FOUND`.
+
+### `GET /exercises/:id` 🔒
+
+**`200`:** `{ "data": Exercise }`.
+
+Ошибки: `400 VALIDATION_ERROR`, `401 UNAUTHORIZED`, `403 LESSON_LOCKED`, `404 NOT_FOUND`.
+
+### `POST /exercises/:id/submit` 🔒
+
+Тело: `{ "answer": … }`, форма `answer` зависит от типа задания:
+
+| Тип | `answer` | Как проверяется |
+|---|---|---|
+| `choice`, `concept` | `{ "index": 1 }` — номер выбранного варианта в `choices`, с 0 | совпадение номера |
+| `fill_blank` | `{ "values": ["let"] }` — значения пропусков `___` по порядку, до 20 строк по 200 символов | число значений совпадает, каждое равно эталону после нормализации пробелов: края обрезаются, любые подряд идущие пробелы, табы и переносы → один пробел; регистр важен |
+| `predict_output` | `{ "output": "Привет\n5" }` — до 10 000 символов | `\r\n` → `\n`, пробелы в конце строк и пустые строки в начале и конце не учитываются |
+| `code`, `fix_bug` | `{ "code": "…" }` | **пока не поддерживается** — проверка кода в песочнице появится в B6, до этого ответ `501 NOT_IMPLEMENTED`, попытка не сохраняется |
+
+Неверная форма `answer` для типа задания (например, `{ "index": "1" }` для `choice`) → `400 VALIDATION_ERROR` с `path` вида `body.answer.index`. Неверное значение — это не ошибка, а `failed`.
+
+**`200`:**
+
+```json
+{ "data": { "status": "passed", "passed": true, "feedback": "Верно!", "xpAwarded": 0, "newAchievements": [] } }
+```
+
+- `status` — `passed` | `failed`; `passed` — то же логическим значением.
+- `feedback` — сообщение для ученика на русском. Правильный ответ в нём не раскрывается.
+- `xpAwarded` всегда `0` и `newAchievements` всегда `[]` до B7 (геймификация); поле `levelUp` появится там же. Поле `tests` (результаты тестов) появится для `code` / `fix_bug` в B6.
+- Каждая попытка (верная и неверная) сохраняется в истории решений. Завершение урока по заданиям — B5.
+
+Ошибки: `400 VALIDATION_ERROR`, `401 UNAUTHORIZED`, `403 LESSON_LOCKED`, `404 NOT_FOUND`, `501 NOT_IMPLEMENTED` (задания `code` / `fix_bug` до B6).
+
 ## Запланировано (не реализовано)
 
 Маршруты из плана — не контракт, детали фиксируются здесь при реализации задачи.
 
 | Группа | Эндпоинты | Задача |
 |---|---|---|
-| Lessons / Exercises | `GET /lessons/:id`, `GET /exercises/:id`, `POST /exercises/:id/submit` | B4, B6 |
+| Exercises (код) | проверка `code` / `fix_bug` в `POST /exercises/:id/submit` | B6 |
 | Progress | `GET /progress`, `POST /progress/lesson-complete` | B5 |
 | Stats | `GET /stats`, `GET /achievements` | B7 |
 | AI Mentor | `POST /mentor/hint`, `POST /mentor/explain` | B8 |

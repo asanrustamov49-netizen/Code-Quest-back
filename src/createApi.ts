@@ -9,9 +9,13 @@ import { createRateLimit } from "./middlewares/rateLimit";
 import type { Db } from "./plugins/db";
 import { createAuthRouter } from "./routes/auth.routes";
 import { createCoursesRouter } from "./routes/courses.routes";
+import { createExercisesRouter } from "./routes/exercises.routes";
 import { createHealthRouter } from "./routes/health.routes";
+import { createLessonsRouter } from "./routes/lessons.routes";
 import { createAuthService } from "./services/auth.service";
 import { createCoursesService } from "./services/courses.service";
+import { createExercisesService } from "./services/exercises.service";
+import { createLessonsService } from "./services/lessons.service";
 
 export type ApiConfig = {
   /** Разрешённые origins фронтенда (точное совпадение). */
@@ -55,6 +59,8 @@ export function createApi(config: ApiConfig): Express {
     }),
   );
   app.use("/courses", createCoursesRouter({ service: createCoursesService(config.db), requireAuth }));
+  app.use("/lessons", createLessonsRouter({ service: createLessonsService(config.db), requireAuth }));
+  app.use("/exercises", createExercisesRouter({ service: createExercisesService(config.db), requireAuth }));
 
   app.use(notFound);
   app.use(errorHandler);
