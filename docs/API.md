@@ -322,9 +322,11 @@ curl -X POST http://localhost:4000/health -H "Content-Type: application/json" -d
   "id": 1, "courseId": 1, "moduleId": 1, "slug": "js-hello", "title": "Первая программа",
   "position": 1, "xpReward": 10, "status": "current",
   "contentMd": "# Первая программа\n…",
-  "exercises": [Exercise]
+  "exercises": [{ …Exercise, "solved": false }]
 }
 ```
+
+`exercises[].solved` — у пользователя есть верная попытка по этому заданию (прогресс по заданиям сохраняется: после перезагрузки страницы фронтенд видит, что уже решено). В `GET /exercises/:id` этого поля нет.
 
 - `contentMd` — теория в Markdown. `status` — `completed` или `current`. `exercises` — по `position`.
 

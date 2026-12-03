@@ -169,11 +169,26 @@ describe("GET /lessons/:id", () => {
       starterCode: null,
       choices: ["a", "b", "c"],
       tests: null,
+      solved: false,
     });
     expect(data.exercises[2]).toMatchObject({ type: "fill_blank", starterCode: "___ x = ___;", choices: null, tests: null });
     // В стартовом коде predict_output маркер есть по замыслу — проверяем остальное тело.
     const withoutStarter = JSON.stringify({ ...data, exercises: data.exercises.map((e: object) => ({ ...e, starterCode: null })) });
     expect(withoutStarter).not.toMatch(SECRET_RE);
+  });
+
+  it("solved: true только у заданий, решённых этим пользователем (прогресс виден после перезагрузки)", async () => {
+    const a = await newUser();
+    const b = await newUser();
+    await submit(ids.choice, { answer: { index: 2 } }, a.token);
+    await submit(ids.concept, { answer: { index: 0 } }, a.token);
+    await submit(ids.concept, { answer: { index: 1 } }, a.token);
+
+    const own = (await get(`/lessons/${ids.l1}`, a.token)).body.data.exercises;
+    const foreign = (await get(`/lessons/${ids.l1}`, b.token)).body.data.exercises;
+
+    expect(own.map((e: { solved: boolean }) => e.solved)).toEqual([true, true, false, false]);
+    expect(foreign.map((e: { solved: boolean }) => e.solved)).toEqual([false, false, false, false]);
   });
 
   it("закрытый урок → 403 LESSON_LOCKED, после прохождения предыдущего — 200", async () => {

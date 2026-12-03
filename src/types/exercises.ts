@@ -22,6 +22,9 @@ export type Exercise = {
   tests: PublicTestCase[] | null;
 };
 
+/** Задание в составе урока (`GET /lessons/:id`): плюс отметка, решено ли оно этим пользователем. */
+export type LessonExercise = Exercise & { solved: boolean };
+
 export type Lesson = {
   id: number;
   courseId: number;
@@ -32,7 +35,7 @@ export type Lesson = {
   xpReward: number;
   status: LessonStatus;
   contentMd: string;
-  exercises: Exercise[];
+  exercises: LessonExercise[];
 };
 
 export type SubmissionStatus = "passed" | "failed" | "error" | "timeout";

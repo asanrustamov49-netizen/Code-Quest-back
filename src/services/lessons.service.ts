@@ -26,9 +26,12 @@ export function createLessonsService(db: Db) {
       }>("select id, slug, title, position, xp_reward, content_md from lessons where id = $1", [lessonId]);
       const row = lesson.rows[0]!;
 
-      const exercises = await client.query<ExerciseRow>(
-        `select ${EXERCISE_COLUMNS} from exercises e where e.lesson_id = $1 order by e.position, e.id`,
-        [lessonId],
+      // solved — есть верная попытка этого пользователя (RLS и так отдаёт только его submissions).
+      const exercises = await client.query<ExerciseRow & { solved: boolean }>(
+        `select ${EXERCISE_COLUMNS},
+                exists(select 1 from submissions s where s.exercise_id = e.id and s.user_id = $2 and s.status = 'passed') as solved
+           from exercises e where e.lesson_id = $1 order by e.position, e.id`,
+        [lessonId, userId],
       );
 
       return {
@@ -41,7 +44,7 @@ export function createLessonsService(db: Db) {
         xpReward: row.xp_reward,
         status: access.status,
         contentMd: row.content_md,
-        exercises: exercises.rows.map(toExercise),
+        exercises: exercises.rows.map((r) => ({ ...toExercise(r), solved: r.solved })),
       };
     });
   }
