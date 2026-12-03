@@ -1,0 +1,146 @@
+import { describe, expect, it } from "vitest";
+import { parseEnv, parseSeedEnv } from "../src/config/env";
+
+const DATABASE_URL = "postgres://user:secret-password@localhost:5432/codequest";
+const JWT_SECRET = "test-secret-0123456789abcdef0123456789";
+
+/** Минимальный валидный набор переменных + переопределения. */
+function envWith(overrides: Record<string, string | undefined> = {}) {
+  return { DATABASE_URL, JWT_SECRET, ...overrides };
+}
+
+describe("parseEnv: JWT", () => {
+  it("JWT_SECRET обязательна и нет значения по умолчанию", () => {
+    expect(() => parseEnv({ DATABASE_URL })).toThrow(/JWT_SECRET/);
+  });
+
+  it("JWT_SECRET короче 32 символов отклоняется, а значение не попадает в сообщение", () => {
+    let message = "";
+    try {
+      parseEnv(envWith({ JWT_SECRET: "short-top-secret" }));
+    } catch (error) {
+      message = (error as Error).message;
+    }
+
+    expect(message).toMatch(/JWT_SECRET/);
+    expect(message).not.toContain("short-top-secret");
+  });
+
+  it("JWT_EXPIRES_IN по умолчанию 7d", () => {
+    expect(parseEnv(envWith()).JWT_EXPIRES_IN).toBe("7d");
+  });
+
+  it.each(["15m", "12h", "7d", "3600s"])("JWT_EXPIRES_IN=%s принимается", (value) => {
+    expect(parseEnv(envWith({ JWT_EXPIRES_IN: value })).JWT_EXPIRES_IN).toBe(value);
+  });
+
+  it.each(["", "7 days", "-1d", "abc", "0d"])("JWT_EXPIRES_IN=%j отклоняется", (value) => {
+    expect(() => parseEnv(envWith({ JWT_EXPIRES_IN: value }))).toThrow(/JWT_EXPIRES_IN/);
+  });
+});
+
+describe("parseSeedEnv (npm run seed)", () => {
+  it("требует только DATABASE_URL: JWT_SECRET и CORS_ORIGINS не нужны даже в production", () => {
+    const env = parseSeedEnv({ DATABASE_URL, NODE_ENV: "production" });
+
+    expect(env.DATABASE_URL).toBe(DATABASE_URL);
+    expect(env.DEMO_USER_PASSWORD).toBeUndefined();
+  });
+
+  it("DEMO_USER_PASSWORD необязательна; если задана — от 8 символов", () => {
+    expect(parseSeedEnv({ DATABASE_URL, DEMO_USER_PASSWORD: "demo-pass-123" }).DEMO_USER_PASSWORD).toBe(
+      "demo-pass-123",
+    );
+    expect(() => parseSeedEnv({ DATABASE_URL, DEMO_USER_PASSWORD: "short" })).toThrow(/DEMO_USER_PASSWORD/);
+  });
+
+  it("пустая DEMO_USER_PASSWORD считается незаданной", () => {
+    expect(parseSeedEnv({ DATABASE_URL, DEMO_USER_PASSWORD: "" }).DEMO_USER_PASSWORD).toBeUndefined();
+  });
+
+  it("без DATABASE_URL падает", () => {
+    expect(() => parseSeedEnv({})).toThrow(/DATABASE_URL/);
+  });
+});
+
+describe("parseEnv", () => {
+  it("подставляет значения по умолчанию", () => {
+    const env = parseEnv(envWith());
+
+    expect(env.PORT).toBe(4000);
+    expect(env.NODE_ENV).toBe("development");
+    expect(env.CORS_ORIGINS).toEqual(["http://localhost:3000"]);
+    expect(env.DATABASE_URL).toBe(DATABASE_URL);
+  });
+
+  it("падает с понятным сообщением на некорректном PORT", () => {
+    expect(() => parseEnv(envWith({ PORT: "abc" }))).toThrow(/PORT/);
+  });
+
+  it("падает на неизвестном NODE_ENV", () => {
+    expect(() => parseEnv(envWith({ NODE_ENV: "prod" }))).toThrow(/NODE_ENV/);
+  });
+});
+
+describe("parseEnv: DATABASE_URL", () => {
+  it("обязательна", () => {
+    expect(() => parseEnv({})).toThrow(/DATABASE_URL/);
+  });
+
+  it("принимает postgres:// и postgresql://", () => {
+    expect(parseEnv(envWith({ DATABASE_URL: "postgresql://u:p@h:5432/db" })).DATABASE_URL).toBe(
+      "postgresql://u:p@h:5432/db",
+    );
+  });
+
+  it("отклоняет не-PostgreSQL URL и не показывает значение (там может быть пароль)", () => {
+    const bad = "mysql://user:top-secret@localhost/db";
+    let message = "";
+    try {
+      parseEnv(envWith({ DATABASE_URL: bad }));
+    } catch (error) {
+      message = (error as Error).message;
+    }
+
+    expect(message).toMatch(/DATABASE_URL/);
+    expect(message).not.toContain("top-secret");
+  });
+});
+
+describe("parseEnv: CORS_ORIGINS", () => {
+  it("разбирает список через запятую и обрезает пробелы", () => {
+    const env = parseEnv(envWith({ CORS_ORIGINS: "http://localhost:3000, https://codequest.vercel.app" }));
+
+    expect(env.CORS_ORIGINS).toEqual(["http://localhost:3000", "https://codequest.vercel.app"]);
+  });
+
+  it("в test без значения тоже разрешён только localhost:3000", () => {
+    expect(parseEnv(envWith({ NODE_ENV: "test" })).CORS_ORIGINS).toEqual(["http://localhost:3000"]);
+  });
+
+  it("в production обязательна", () => {
+    expect(() => parseEnv(envWith({ NODE_ENV: "production" }))).toThrow(/CORS_ORIGINS.*production/);
+  });
+
+  it("в production принимает явный список", () => {
+    const env = parseEnv(envWith({ NODE_ENV: "production", CORS_ORIGINS: "https://codequest.vercel.app" }));
+
+    expect(env.CORS_ORIGINS).toEqual(["https://codequest.vercel.app"]);
+  });
+
+  it.each([
+    ["wildcard", "*"],
+    ["wildcard в списке", "http://localhost:3000,*"],
+    ["завершающий слеш", "http://localhost:3000/"],
+    ["путь", "https://codequest.vercel.app/app"],
+    ["query", "https://codequest.vercel.app?x=1"],
+    ["fragment", "https://codequest.vercel.app#top"],
+    ["не URL", "localhost:3000"],
+    ["не http(s)", "ftp://codequest.app"],
+    ["пустая строка", ""],
+    ["пустой элемент", "http://localhost:3000,,https://codequest.vercel.app"],
+    ["только пробелы", "   "],
+  ])("отклоняет: %s (%s)", (_name, value) => {
+    expect(() => parseEnv(envWith({ CORS_ORIGINS: value }))).toThrow(/CORS_ORIGINS/);
+  });
+});

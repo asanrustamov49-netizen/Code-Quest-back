@@ -1,0 +1,59 @@
+import "./config/zod";
+import express, { type Express } from "express";
+import type { JwtExpiresIn } from "./config/env";
+import { createCors } from "./middlewares/cors";
+import { errorHandler } from "./middlewares/errorHandler";
+import { createRequireAuth } from "./middlewares/auth";
+import { notFound } from "./middlewares/notFound";
+import { createRateLimit } from "./middlewares/rateLimit";
+import type { Db } from "./plugins/db";
+import { createAuthRouter } from "./routes/auth.routes";
+import { createHealthRouter } from "./routes/health.routes";
+import { createAuthService } from "./services/auth.service";
+
+export type ApiConfig = {
+  /** Разрешённые origins фронтенда (точное совпадение). */
+  corsOrigins: readonly string[];
+  /** Пул PostgreSQL. Создаёт и закрывает вызывающая сторона (`index.ts`, тест). */
+  db: Db;
+  auth: {
+    jwtSecret: string;
+    jwtExpiresIn: JwtExpiresIn;
+    /** Стоимость bcrypt (по умолчанию 10; в тестах меньше ради скорости). */
+    bcryptRounds?: number;
+  };
+  rateLimit?: {
+    /** Запросов в минуту с одного IP на `/auth/register` + `/auth/login` (по умолчанию 10). */
+    authPerMinute?: number;
+  };
+  /** Сколько `/health` ждёт ответа БД, мс (по умолчанию 2000). */
+  healthDbTimeoutMs?: number;
+};
+
+/** Собирает Express-приложение без запуска сервера (его используют тесты). */
+export function createApi(config: ApiConfig): Express {
+  const app = express();
+
+  app.disable("x-powered-by");
+
+  // CORS — первым, чтобы и ответы с ошибками (400/401/404/429/500) были доступны фронтенду.
+  app.use(createCors(config.corsOrigins));
+  app.use(express.json({ limit: "100kb" }));
+
+  app.use("/health", createHealthRouter(config.db, config.healthDbTimeoutMs ?? 2000));
+
+  const authService = createAuthService(config.db, config.auth);
+  app.use(
+    "/auth",
+    createAuthRouter({
+      service: authService,
+      requireAuth: createRequireAuth(config.auth.jwtSecret, authService.userExists),
+      credentialsLimit: createRateLimit(config.rateLimit?.authPerMinute ?? 10),
+    }),
+  );
+
+  app.use(notFound);
+  app.use(errorHandler);
+
+  return app;
+}

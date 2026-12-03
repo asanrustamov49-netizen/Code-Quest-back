@@ -1,0 +1,178 @@
+# AGENTS.md — CodeQuest API (backend)
+
+Правила для любых AI-агентов (Claude Code, Codex, Cursor и др.) и людей в этом репозитории.
+CodeQuest — игровая платформа для изучения программирования (хакатон). План до демо: [docs/PLAN.md](docs/PLAN.md).
+
+Это **отдельный репозиторий backend**. Frontend (Next.js, Vercel) и mobile (Flutter) живут в своих репозиториях и общаются с API только по REST. Контракт для них — [docs/API.md](docs/API.md): любое изменение эндпоинта сначала фиксируется там.
+
+**Выполнено:** B0 (каркас), B1 (БД, миграции, seed, CORS), исправления по аудиту B1 (B1.1, B1.2) и B2 (авторизация), кроме отдельной роли приложения и RLS-политик — этот пункт ждёт архитектурного решения (см. [docs/PLAN.md](docs/PLAN.md)). Следующая задача — B3 (курсы).
+
+Полное техническое задание продукта — [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md).
+
+## Перед реализацией новой функции
+- **Сверься с [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md)** (что требует ТЗ, включая пункты «требует уточнения») **и с [docs/PLAN.md](docs/PLAN.md)** (порядок, объём задачи, уже принятые решения). Новый или изменённый эндпоинт — сначала в [docs/API.md](docs/API.md).
+- Если ТЗ, PLAN и API.md противоречат друг другу или функции нет ни в одном из них — сначала сообщи о противоречии, не придумывай поведение.
+- `docs/PROJECT_SPEC.md` — одинаковая копия в backend и frontend. Менять только вместе, в обоих репозиториях.
+
+## Язык
+Общение, документация, сообщения об ошибках для пользователя — на русском. Идентификаторы в коде — на английском.
+
+## Стек
+
+**Установлено и используется:**
+
+| Пакет | Версия | Зачем |
+|---|---|---|
+| express | 5.3 | HTTP-сервер |
+| zod | 4.6 | проверка env и входных данных |
+| pg | 8.23 | драйвер PostgreSQL, пул соединений (`plugins/db.ts`) |
+| cors | 2.8 | CORS-middleware (`middlewares/cors.ts`) |
+| node-pg-migrate | 9.0 | SQL-миграции (`npm run migrate`) |
+| typescript | 7.0 | проверка типов и сборка (`tsc`) |
+| tsx | 4.23 | запуск TS без сборки: `npm run dev`, `npm run seed` |
+| vitest | 4.1 | тесты |
+| supertest | 7.3 | HTTP-запросы к приложению в тестах |
+| @electric-sql/pglite + pglite-socket | 0.6 / 0.3 | PostgreSQL (WASM) для интеграционных тестов без установленного сервера |
+| jsonwebtoken | 9.0 | JWT HS256 (`plugins/jwt.ts`) |
+| bcryptjs | 3.0 | хеш паролей (`plugins/password.ts`) |
+| express-rate-limit | 8.7 | лимит на `/auth/register` + `/auth/login` (`middlewares/rateLimit.ts`) |
+
+**Запланировано (ещё не установлено):** Claude API SDK (B8), helmet (B10). Деплой — Render, БД — PostgreSQL на Supabase (только как хостинг БД).
+
+## Структура
+
+Поток запроса: `routes → middlewares → controllers → services → plugins (db / ai / sandbox)`.
+
+```
+backend/
+├── src/
+│   ├── index.ts          env → пул БД → проверка БД → createApi → listen; SIGTERM/SIGINT
+│   ├── createApi.ts      createApi({ corsOrigins, db, auth, … }) — сборка приложения без listen (импортируют тесты)
+│   ├── config/           env.ts, zod.ts (русская локаль zod)
+│   ├── routes/           health.routes.ts, auth.routes.ts
+│   ├── middlewares/      cors.ts, errorHandler.ts, notFound.ts, validate.ts, auth.ts (requireAuth), rateLimit.ts
+│   ├── controllers/      health.controller.ts, auth.controller.ts
+│   ├── schemas/          auth.schema.ts
+│   ├── types/            auth.ts, express.d.ts (req.user)
+│   ├── services/         auth.service.ts
+│   ├── plugins/          db.ts, logger.ts, jwt.ts, password.ts  (ai.ts — B8, sandbox/ — B6)
+│   └── utils/            AppError.ts
+├── migrations/           001_init.sql, 002_security_indexes.sql — SQL-миграции node-pg-migrate
+├── seeds/                index.ts (CLI), seedDatabase.ts, demo-user.ts, course-js.ts, achievements.ts, projects.ts, types.ts
+├── scripts/              migrateDownGuard.ts — служебные CLI-проверки (не код API, в dist не попадают)
+├── tests/                *.test.ts + helpers/ (testDatabase.ts, testApi.ts, runSeedCode.ts)
+├── docs/                 PLAN.md, API.md
+├── tsconfig.json         проверка типов: src + tests + seeds + scripts (без emit)
+├── tsconfig.build.json   сборка: только src → dist/
+└── vitest.config.ts
+```
+
+| Папка | Что лежит | Чего там быть НЕ должно |
+|---|---|---|
+| `config/` | `env.ts`: zod-схемы env и функции `parseEnv(source)` (API) и `parseSeedEnv(source)` (seed: только `DATABASE_URL`, `DEMO_USER_PASSWORD`). Глобального объекта `env` нет — они вызываются в точке входа (`index.ts`, `seeds/index.ts`), значения передаются дальше явно. `zod.ts` включает русскую локаль zod и импортируется первым в `createApi.ts` | бизнес-логика |
+| `routes/` | `express.Router()` на домен: путь + middlewares + controller. Файл `<domain>.routes.ts`. Монтируется в `createApi.ts` | логика, SQL |
+| `middlewares/` | `cors`, `errorHandler`, `notFound`, `validate(schemas)`, `auth` (`createRequireAuth`, `getAuthUser`), `rateLimit` (`createRateLimit`) | доменная логика |
+| `controllers/` | разбор `req`, вызов сервиса, формирование ответа `{ data }`. Файл `<domain>.controller.ts`. Даже тривиальный обработчик (health) живёт здесь, а не в роуте | SQL, прямой доступ к `pg` |
+| `services/` | бизнес-логика и SQL-запросы домена через `Db`. Файл `<domain>.service.ts` | `req` / `res` |
+| `schemas/` | zod-схемы тела/параметров запросов. Файл `<domain>.schema.ts` | — |
+| `plugins/` | подключения к внешнему и инфраструктура: `db.ts` (пул PostgreSQL), `logger.ts` (собственный JSON-логгер, без pino), `jwt.ts`, `password.ts` (bcrypt); позже `ai.ts`, `sandbox/` | бизнес-логика |
+| `types/` | общие TS-типы (`AuthUser`, расширение `Express.Request`) | — |
+| `utils/` | **только** маленькие чистые сущности вне доменов. Сейчас там один `AppError` | всё остальное. Не сваливать сюда код! |
+
+## Архитектурные решения
+
+### B0 — каркас
+- **Нет `asyncHandler`.** Express 5 (у нас 5.3) сам передаёт в error-middleware ошибки из `async`-обработчиков. Проверено тестом в `tests/errorHandler.test.ts`. Обёртки над обработчиками не писать.
+- **Ошибки.** Ожидаемая ошибка — `throw new AppError(status, code, message, details?)`. Всё остальное `errorHandler` превращает в `500 INTERNAL_ERROR`, пишет сообщение и stack в лог и не отдаёт их клиенту. Ошибки `express.json()` → `400 INVALID_JSON` / `413 PAYLOAD_TOO_LARGE`. Полный список — [docs/API.md](docs/API.md).
+- **Валидация.** `validate({ params?, query?, body? })` проверяет части запроса zod-схемами и подменяет их разобранными значениями. `req.query` в Express 5 — геттер, поэтому подменяется через `Object.defineProperty`. Ошибка → `400 VALIDATION_ERROR` с `details: [{ path, message }]`.
+- **`.env`** читается флагом Node `--env-file-if-exists` в `dev`, `migrate`, `migrate:down`, `seed`. `npm start` его не читает: на Render переменные задаются в настройках сервиса.
+
+### B1 — база данных
+- **Пул без глобального состояния.** `createDb(databaseUrl)` → `{ query, withTransaction, withUserContext, close }`. Пул создаёт точка входа (`index.ts`, `seeds/index.ts`, тест) и сама закрывает. В модулях не импортировать «общий» пул — получать `Db` параметром (с B2 — через `createApi`).
+- **Транзакции** — только `db.withTransaction(async (client) => …)`: BEGIN/COMMIT/ROLLBACK и освобождение соединения делает плагин; при ошибке ROLLBACK внутри пробрасывается исходная ошибка.
+- **SQL — только параметризованный** (`$1, $2`). jsonb передаётся строкой `JSON.stringify(...)` с `::jsonb`: иначе `pg` превратит JS-массив в массив PostgreSQL.
+- **Ошибки подключения** переводит `describeDbError` (`ECONNREFUSED`, `ENOTFOUND`, таймаут, `28P01`, `3D000`, `42P01` → «сначала выполните npm run migrate» и др.). Строка подключения и пароль в сообщения и логи не попадают.
+- **Старт API.** `index.ts` проверяет БД (`checkDbConnection`) до `listen`; если база недоступна — лог с причиной и выход с кодом 1. На SIGTERM/SIGINT: `server.close()` + `closeIdleConnections()` → `db.close()` → выход; если дольше 10 с — принудительный выход с кодом 1. `/health` делает `select 1` с таймаутом 2 с (`pingDb`) и при недоступной БД отвечает `503`. Пул: `query_timeout` 15 с на стороне клиента (работает и через pooler Supabase).
+- **SSL** в коде не настраивается: режим задаётся параметром `sslmode` в `DATABASE_URL` (так понимает `pg`). Конкретный режим для Supabase выбирается в B10.
+
+### B1 — миграции
+- node-pg-migrate, файлы — **чистый SQL** `migrations/NNN_name.sql` с секциями `-- Up Migration` и `-- Down Migration`. Новые изменения схемы — **новым файлом** со следующим номером; применённые файлы не редактировать.
+- Журнал — таблица `pgmigrations`. Ожидающие миграции применяются в одной транзакции (`--single-transaction`). Повторный `npm run migrate` ничего не делает.
+- Миграции **не запускаются при старте API** — только отдельной командой.
+- **RLS (миграция 002):**
+  - каждая таблица в `public` — с `ENABLE ROW LEVEL SECURITY` в той же миграции, где создана (`tests/security.test.ts` падает на таблице без RLS);
+  - backend, миграции и seed пока подключаются **владельцем таблиц**; владелец обходит RLS, потому что `FORCE` не включён, поэтому политик нет;
+  - `FORCE ROW LEVEL SECURITY` не включать без отдельного архитектурного решения;
+  - отдельная роль приложения и RLS-политики под JWT — подготовка в B2.1 (docs/PLAN.md): `db.withUserContext(userId, fn)` выставляет `app.user_id` только на транзакцию (`set_config(…, true)`); роль, права и политики — миграцией 003 после проверки Supabase. Сессионный `set_config(…, false)` и `SET` без `LOCAL` для пользовательского контекста не использовать — значение переживёт транзакцию на соединении пула;
+  - права ролям Supabase Data API (`anon`, `authenticated`, `service_role`) не выдавать;
+  - Data API не используется, клиенты в БД не ходят;
+  - на настоящем Supabase стратегия ещё не проверена (B10).
+- `migrate:down` защищён `scripts/migrateDownGuard.ts`, который к базе не подключается:
+  - отказ при `NODE_ENV=production` или хосте `*.supabase.co|com` (значения из окружения команды, иначе из `.env`);
+  - обход — только временный `ALLOW_PRODUCTION_MIGRATE_DOWN=yes` в окружении команды;
+  - этот флаг в `.env` блокирует откат; в `env.ts` и `.env.example` флаг не добавлять — API его не читает.
+- `overrides` в `package.json` (`glob`, `minimatch`) закрывают уязвимости транзитивных зависимостей `node-pg-migrate`. При обновлении node-pg-migrate пересмотреть их.
+- Тесты создают роли `anon` / `authenticated` / `service_role` / `codequest_rls_probe`, только если их нет, и помечают их комментарием `codequest-tests:`. Автоматически роли не удалять; ручная очистка описана в README.
+- Соглашения схемы: id контента — `integer GENERATED BY DEFAULT AS IDENTITY`, id пользователей — `uuid`; у контента стабильный `slug UNIQUE`; перечисления — `text + CHECK`; время — `timestamptz`; FK с `ON DELETE CASCADE` от владельца.
+
+### B1 — seed
+- `seedDatabase(db)` — upsert по `slug` (`code` у достижений) в одной транзакции: повторный запуск не создаёт дублей, сохраняет id и возвращает вручную изменённый контент к состоянию seed-файлов. Пользовательские таблицы `seedDatabase` не трогает. Исключение — отдельная `seedDemoUser` (`seeds/demo-user.ts`): при заданном `DEMO_USER_PASSWORD` upsert демо-аккаунта по email; хеш меняется, только если пароль другой.
+- Форматы jsonb-колонок (`options`, `answer`, `tests`) описаны типами в `seeds/types.ts` — на них опираются проверка ответов (B4) и песочница (B6). `answer` содержит правильный ответ/эталон и **никогда не отдаётся клиенту**.
+- Тест `tests/seedContent.test.ts` выполняет эталонные решения и стартовый код через `node:vm` — **это проверка нашего контента, а не песочница**. Код пользователей в процессе API не исполняется (B6).
+
+### B2 — авторизация
+- `createApi` собирает сервис и middleware сам: `createAuthService(db, auth)`, `createRequireAuth(secret, service.userExists)`, `createRateLimit(n)`. Глобальных синглтонов нет.
+- `requireAuth` проверяет Bearer JWT (только HS256) **и** что пользователь существует; кладёт `req.user = { id }`. Контроллер берёт его через `getAuthUser(req)`. Причину 401 клиенту не раскрываем.
+- Регистрация: users + user_profiles + user_stats в одной транзакции; дубль email ловится по коду `23505`, а не предварительным select. Email — `trim` + lower в zod-схеме.
+- В SQL — явные списки колонок; `password_hash` не выбирается нигде, кроме login.
+- Пароль ≤ 72 байт UTF-8 (лимит bcrypt) — проверка в `schemas/auth.schema.ts`.
+- Rate limit: один экземпляр на register + login (общий счётчик), стоит до `validate`; ответ 429 — через `AppError` в общем формате, поэтому с CORS-заголовками.
+- Тесты API — `startTestApi()` из `tests/helpers/testApi.ts` (bcrypt cost 4, высокий лимит; тест лимита собирает своё приложение).
+
+### B1 — CORS
+- `middlewares/cors.ts` (пакет `cors`) подключён **первым** в `createApi`, поэтому CORS-заголовки есть и у ответов с ошибками.
+- Только точное совпадение с allowlist `CORS_ORIGINS`; `*` и `origin: true` запрещены; `credentials` выключены (авторизация — Bearer JWT, не cookies). Если когда-нибудь появятся cookies — отдельное решение с пересмотром политики.
+- Чужой origin и запрос без `Origin` получают обычный ответ без CORS-заголовков (не 403). `Vary: Origin` — на всех ответах.
+- `localhost` разрешается только конфигурацией (дефолт вне production), не в коде. В production `CORS_ORIGINS` обязательна. Автоматического разрешения preview-доменов Vercel нет.
+
+## Правила
+- Единый формат ответа: успех `{ "data": ..., "meta"?: ... }`, ошибка `{ "error": { "code": "...", "message": "...", "details"?: ... } }`.
+- Входные данные всегда валидируются через `validate` и zod, даже если клиент уже проверил.
+- Схема БД меняется **только миграциями**. Ручные правки в Supabase запрещены.
+- Секреты только в `.env` (в git — `.env.example`). Supabase service-role ключ никогда не отдаётся клиентам.
+- Логи без паролей, токенов, ключей и строки подключения. В `errorHandler` логируется `req.path` без query-строки.
+- Авторизация (с B2): JWT в `Authorization: Bearer <token>` — одинаково для web и Flutter.
+
+Правила для будущих задач (ещё не реализованы, но обязательны, когда до них дойдёт):
+- Пользовательский код **никогда** не исполняется в процессе API — только через `plugins/sandbox` (B6): отдельный процесс, таймаут, лимит памяти, пустой `env`.
+- Rate limit на `/mentor/*` (B8) — по образцу `middlewares/rateLimit.ts`.
+- XP начисляется только за **первое** успешное решение задания (B7).
+
+## Тесты
+- Эндпоинты — через `startTestApi()` / `createApi(testApiConfig(db))` + `supertest`, без запуска сервера.
+- Middleware — на маленьком `express()`-приложении внутри теста (`tests/errorHandler.test.ts`, `tests/validate.test.ts`).
+- **БД — только на настоящем PostgreSQL**, без моков: `startTestDatabase()` из `tests/helpers/testDatabase.ts`.
+  - по умолчанию — PGlite в процессе теста (у каждого файла своя база, файлы идут параллельно);
+  - если задан `TEST_DATABASE_URL` — используется эта база: **схема `public` в ней удаляется и пересоздаётся**, поэтому имя базы обязано содержать `test`; файлы идут последовательно.
+  - миграции в тестах — `migrate(url, "up" | "down")` — тот же движок и та же таблица, что у `npm run migrate`.
+- `npm run typecheck` проверяет типы `src/`, `tests/`, `seeds/` и `scripts/`; `npm run build` собирает только `src/`.
+
+## Команды
+
+```bash
+npm run dev           # dev-сервер с перезапуском (tsx watch), читает .env, http://localhost:4000
+npm test              # vitest run — все тесты (поднимает PGlite, PostgreSQL не нужен)
+npm run test:watch    # vitest в режиме наблюдения
+npm run typecheck     # tsc -p tsconfig.json — src + tests + seeds + scripts
+npm run build         # tsc -p tsconfig.build.json → dist/
+npm start             # node dist/index.js (после build), .env не читает
+npm run migrate       # применить новые миграции (читает DATABASE_URL из .env)
+npm run migrate:down  # откатить одну последнюю миграцию (отказ в production и на Supabase)
+npm run seed          # записать учебный контент (идемпотентно; после migrate)
+```
+
+## Перед тем как сказать «готово»
+- `npm test`, `npm run typecheck` и `npm run build` проходят.
+- Новый или изменённый эндпоинт описан в [docs/API.md](docs/API.md).
+- Новая переменная окружения добавлена в `src/config/env.ts`, `.env.example` и таблицу в README.
+- Изменение схемы — новой миграцией + тестом в `tests/migrations.test.ts` или тесте домена.

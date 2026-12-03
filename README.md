@@ -1,0 +1,249 @@
+# CodeQuest API
+
+**CodeQuest** — веб- и мобильная игровая образовательная платформа для новичков в программировании: короткие интерактивные уроки, практические задачи с автоматической проверкой, игровые механики (XP, уровни, streak, достижения), AI-наставник и мини-проекты.
+
+> Изучил → попробовал → написал код → проверил → понял ошибку → применил в проекте.
+
+Полное техническое задание — [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md).
+
+## Назначение backend
+
+Этот репозиторий — **единственная точка доступа к данным** CodeQuest. Web-клиент (Next.js, отдельный репозиторий `frontend`) и будущий Flutter-клиент работают только через этот REST API и не подключаются к базе напрямую.
+
+Backend отвечает за:
+- авторизацию и проверку прав;
+- бизнес-логику обучения: курсы, открытие уроков, проверку заданий, прогресс;
+- геймификацию;
+- безопасный запуск кода пользователя (вне процесса API);
+- AI Mentor;
+- хранение данных в PostgreSQL.
+
+### Что уже работает и что запланировано
+
+| Статус | Что |
+|---|---|
+| ✅ Реализовано (B0, B1, B2) | регистрация, вход, `GET`/`PATCH /auth/me` (JWT, bcrypt, rate limit), демо-аккаунт; `GET /health` (с проверкой БД, `503` при недоступной), единый формат ошибок, валидация запросов, CORS по allowlist; схема PostgreSQL (миграции 001–002, RLS); учебный контент (seed): курс «JavaScript с нуля» — 4 модуля, 12 уроков, 36 заданий всех 6 типов; 6 достижений, 3 мини-проекта |
+| ⏳ Запланировано (B3–B10) | курсы и карта прогресса (B3), уроки и задания (B4), прогресс (B5), песочница для кода (B6), XP / уровни / streak / достижения (B7), AI Mentor (B8), проекты и Code Arena (B9), деплой (B10) |
+
+Эндпоинтов учебных данных (курсы, уроки, задания) пока **нет**. Порядок работ — [docs/PLAN.md](docs/PLAN.md), действующий контракт — [docs/API.md](docs/API.md).
+
+## Стек
+
+| Часть | Технология |
+|---|---|
+| Runtime / язык | Node.js, TypeScript 7 |
+| HTTP | Express 5, `cors` |
+| Валидация | zod 4 |
+| БД | PostgreSQL (хостинг — Supabase, только как БД), драйвер `pg`, миграции `node-pg-migrate` (SQL-файлы) |
+| Тесты | vitest, supertest, PGlite (PostgreSQL в WASM) |
+| Деплой | Render (API), Supabase (БД) |
+
+Запланировано: Claude API SDK (B8), `helmet` (B10). Точные версии — в [AGENTS.md](AGENTS.md#стек).
+
+## Архитектура
+
+```
+Next.js (Vercel) / Flutter ──HTTPS REST──▶ CodeQuest API (Render) ──▶ PostgreSQL (Supabase)
+```
+
+Поток запроса внутри API: `routes → middlewares → controllers → services → plugins (db / ai / sandbox)`.
+
+```
+src/
+├── index.ts         точка входа: env → пул БД → проверка БД → createApi → listen
+├── createApi.ts     сборка Express-приложения (используют и тесты)
+├── config/          проверка переменных окружения (zod)
+├── routes/          маршруты по доменам
+├── middlewares/     cors, errorHandler, notFound, validate
+├── controllers/     разбор запроса и ответ { data }
+├── services/        бизнес-логика и SQL (с B2)
+├── plugins/         db (пул PostgreSQL), logger; позже ai, sandbox
+└── utils/           AppError
+migrations/          SQL-миграции
+seeds/               учебный контент
+scripts/             служебные CLI-проверки
+tests/               интеграционные тесты
+```
+
+Правила папок и архитектурные решения — [AGENTS.md](AGENTS.md).
+
+## Требования
+
+- Node.js 22.9+ (нужен флаг `--env-file-if-exists`; проект проверен на Node 25.2). Версия в `engines` пока не закреплена.
+- npm
+- PostgreSQL — для запуска API (локальный сервер или Supabase). **Для тестов не нужен**: они поднимают PostgreSQL в WASM (PGlite).
+
+## Запуск локально
+
+1. Создайте `.env`:
+
+```bash
+# PowerShell
+Copy-Item .env.example .env
+
+# Git Bash / macOS / Linux
+cp .env.example .env
+```
+
+2. Впишите в `.env` свою `DATABASE_URL` (база должна существовать, например созданная `createdb codequest`).
+
+3. Установите зависимости, создайте схему и заполните контент:
+
+```bash
+npm install
+npm run migrate     # создать таблицы
+npm run seed        # курс JS, достижения, проекты
+npm run dev         # http://localhost:4000
+```
+
+Проверка:
+
+```bash
+curl http://localhost:4000/health
+# {"data":{"status":"ok"}}
+```
+
+Если база недоступна, API не стартует и пишет причину, например: `Нет подключения к PostgreSQL: сервер 127.0.0.1:5432 не принимает подключения — проверьте, что PostgreSQL запущен и DATABASE_URL верна`.
+
+## Команды
+
+| Команда | Что делает |
+|---|---|
+| `npm run dev` | dev-сервер с перезапуском (`tsx watch`), читает `.env` |
+| `npm test` | все тесты один раз (`vitest run`); PostgreSQL поднимается автоматически (PGlite) |
+| `npm run test:watch` | тесты в режиме наблюдения |
+| `npm run typecheck` | проверка типов `src/`, `tests/`, `seeds/`, `scripts/` |
+| `npm run build` | сборка `src/` в `dist/` |
+| `npm start` | запуск собранного `dist/index.js`; `.env` **не** читает |
+| `npm run migrate` | применить новые миграции; повторный запуск ничего не делает |
+| `npm run migrate:down` | откатить последнюю миграцию (**удаляет таблицы и данные** этой миграции). Отказывается работать при `NODE_ENV=production` или если `DATABASE_URL` указывает на Supabase — см. ниже |
+| `npm run seed` | записать учебный контент; можно запускать повторно — дублей не будет |
+
+Миграции и seed **не** выполняются автоматически при старте API.
+
+**Защита отката.** Перед `migrate:down` запускается `scripts/migrateDownGuard.ts`. Он **не подключается к базе**, а только смотрит `NODE_ENV` и `DATABASE_URL`: сначала в окружении команды, затем в `.env` — так же, как их увидит node-pg-migrate.
+
+- Откат **запрещён по умолчанию**, если `NODE_ENV=production` или хост в `DATABASE_URL` — `*.supabase.co` / `*.supabase.com`. Команда завершается с кодом 1, node-pg-migrate не запускается.
+- Разрешение только **явное и временное**: `ALLOW_PRODUCTION_MIGRATE_DOWN=yes` в окружении одной команды. Скрипт выводит предупреждение `ВНИМАНИЕ`.
+- Флаг **из `.env` не принимается**. Если `ALLOW_PRODUCTION_MIGRATE_DOWN` записан в `.env` (с любым значением), откат отменяется даже для локальной базы — удалите строку. Так разрешение не может стать постоянным. В `.env.example` флага нет и не будет.
+- API этот флаг не читает, в `src/config/env.ts` его нет.
+
+```bash
+# Git Bash / macOS / Linux — флаг живёт только в этой команде
+ALLOW_PRODUCTION_MIGRATE_DOWN=yes npm run migrate:down
+```
+
+```powershell
+# PowerShell — задать, выполнить и сразу убрать из сессии
+$env:ALLOW_PRODUCTION_MIGRATE_DOWN = "yes"; npm run migrate:down; Remove-Item Env:ALLOW_PRODUCTION_MIGRATE_DOWN
+```
+
+**Что делает повторный seed.** Upsert по `slug` / `code`:
+- поля существующих курсов, модулей, уроков, заданий, достижений и проектов **перезаписываются** значениями из `seeds/` (ручные правки контента в БД теряются);
+- курс снова **публикуется** (`is_published = true`);
+- записи, которые убрали из `seeds/`, в БД **остаются** — seed ничего не удаляет;
+- пользовательские таблицы (пользователи, попытки, прогресс, XP) seed не трогает — **кроме демо-аккаунта** `demo@codequest.dev`, если задан `DEMO_USER_PASSWORD`: он создаётся (вместе с профилем и статистикой) или у него обновляется только хеш пароля, если пароль сменился; id и прогресс сохраняются. Без `DEMO_USER_PASSWORD` демо-аккаунт пропускается.
+
+## Переменные окружения
+
+Проверяются zod в `src/config/env.ts`; при неверном значении API и `npm run seed` не стартуют и называют переменную. `npm run seed` читает только `DATABASE_URL` и `DEMO_USER_PASSWORD` (JWT ему не нужен), `npm run migrate` — только `DATABASE_URL`.
+
+| Переменная | Обязательна | По умолчанию | Назначение |
+|---|---|---|---|
+| `DATABASE_URL` | да | — | строка подключения PostgreSQL: `postgres://user:password@host:5432/dbname`. SSL — параметром `?sslmode=…` в самой строке |
+| `NODE_ENV` | нет | `development` | `development` / `test` / `production` |
+| `PORT` | нет | `4000` | порт API |
+| `CORS_ORIGINS` | в production — да | `http://localhost:3000` (только вне production) | разрешённые origins фронтенда через запятую: `http://localhost:3000,https://codequest.vercel.app` |
+| `JWT_SECRET` | да (для API) | — | секрет подписи JWT (HS256), от 32 символов. Смена секрета разлогинивает всех |
+| `JWT_EXPIRES_IN` | нет | `7d` | срок жизни токена: число + `s`/`m`/`h`/`d` (`15m`, `12h`, `7d`) |
+| `DEMO_USER_PASSWORD` | нет (только `npm run seed`) | — | пароль демо-аккаунта `demo@codequest.dev`, от 8 символов; пусто — аккаунт не создаётся |
+
+**CORS:** разрешены только точные origins из `CORS_ORIGINS`, без `*` и без credentials (авторизация — Bearer-токен, не cookies). Origin пишется без пути, query, `#` и без `/` в конце — иначе приложение не стартует. Preview-домены Vercel автоматически **не** разрешаются.
+
+Только для команды `migrate:down`: `ALLOW_PRODUCTION_MIGRATE_DOWN=yes` — временное разрешение отката production-базы. Задаётся только в окружении одной команды: из `.env` не принимается, и если найден там, откат блокируется. API её не читает. См. «Защита отката» выше.
+
+Только для тестов: `TEST_DATABASE_URL` — прогнать тесты на настоящем PostgreSQL вместо PGlite. **Схема `public` в этой базе удаляется**, поэтому имя базы должно содержать `test` (например, `codequest_test`).
+
+Появится позже: `ANTHROPIC_API_KEY` (B8).
+
+## Авторизация
+
+- `POST /auth/register`, `POST /auth/login` → `{ token, user }`; `GET /auth/me`, `PATCH /auth/me` — с заголовком `Authorization: Bearer <token>`. Контракт — [docs/API.md](docs/API.md).
+- Пароли — bcrypt (`bcryptjs`, стоимость 10). bcrypt учитывает только 72 байта, поэтому пароль длиннее 72 байт UTF-8 отклоняется (≈36 символов кириллицы).
+- JWT HS256, в токене только `sub` = id пользователя; алгоритм при проверке зафиксирован. Refresh-токена и серверного выхода нет: выход — удаление токена на клиенте.
+- Неверный пароль и неизвестный email дают одинаковый `401 INVALID_CREDENTIALS`; для неизвестного email тоже выполняется сравнение bcrypt, чтобы время ответа не выдавало зарегистрированные адреса.
+- Rate limit: 10 запросов в минуту с IP, общий счётчик на register + login, в памяти процесса. **За прокси Render нужен `trust proxy`** (B10) — иначе все клиенты делят один счётчик.
+
+## База данных
+
+- Схема — [migrations/001_init.sql](migrations/001_init.sql): пользователи и профили, курсы → модули → уроки → задания, попытки, прогресс, статистика, достижения, проекты, использование подсказок.
+- Защита и индексы — [migrations/002_security_indexes.sql](migrations/002_security_indexes.sql): RLS на всех таблицах, отзыв прав у ролей Supabase Data API, индексы для внешних ключей.
+- Seed — [seeds/](seeds/): курс «JavaScript с нуля» (4 модуля × 3 урока, 36 заданий всех 6 типов из ТЗ), 6 достижений, 3 мини-проекта (Quiz Game, To-Do List, Expense Tracker). Демо-аккаунт — [seeds/demo-user.ts](seeds/demo-user.ts), создаётся при заданном `DEMO_USER_PASSWORD`.
+
+### Supabase: подключение и RLS
+
+- **Миграции** — только через **прямое подключение** (`db.<ref>.supabase.co:5432`, по умолчанию IPv6) или **session pooler** (`<region>.pooler.supabase.com:5432`). Transaction pooler (порт `6543`) не подходит: node-pg-migrate держит блокировку и транзакцию на всю сессию.
+- **Supabase Data API (PostgREST) мы не используем.** Frontend и Flutter работают только через этот API и не получают ни строку подключения, ни ключи Supabase (`anon`, `service_role`).
+
+**Текущая стратегия RLS (B1, временная):**
+- **Backend пока подключается как владелец таблиц.** API, миграции и seed используют одну роль — `postgres` (на pooler логин `postgres.<ref>`), которая создаёт таблицы и владеет ими.
+- **Владелец обходит RLS, потому что `FORCE ROW LEVEL SECURITY` не включён.** Поэтому backend работает без политик и без дополнительных `GRANT`. `FORCE` не включаем без отдельного архитектурного решения: тогда владельцу (и миграциям, и seed) понадобятся собственные политики.
+- RLS включён на всех таблицах **без политик**: любая роль, кроме владельца (и суперпользователя), не видит ни одной строки.
+- У ролей `anon`, `authenticated`, `service_role` отозваны все права на таблицы и последовательности `public` и права по умолчанию на будущие объекты.
+- Каждая новая таблица создаётся с `ENABLE ROW LEVEL SECURITY` в той же миграции — это проверяет `tests/security.test.ts`.
+- **Отдельная роль приложения (не владелец) и RLS-политики под нашу JWT-авторизацию — подготовлены, но не включены.** Готова передача id пользователя в транзакцию (`db.withUserContext`, `app.user_id`, только на время транзакции); роль, права и политики (миграция 003) ждут проверки настоящего Supabase. Проект роли и чек-лист — [docs/PLAN.md](docs/PLAN.md), раздел B2.1.
+- **Настоящая проверка на Supabase ещё не выполнена.** Всё проверено только на PGlite с эмуляцией ролей Supabase. Проверка на реальном проекте запланирована в B10, SQL для неё — в [docs/PLAN.md](docs/PLAN.md).
+
+## Зависимости
+
+- **Runtime:** `express` 5, `zod` 4, `pg`, `cors`, `node-pg-migrate`, `jsonwebtoken`, `bcryptjs`, `express-rate-limit`.
+- **Dev:** `typescript` 7, `tsx`, `vitest`, `supertest`, `@electric-sql/pglite` + `@electric-sql/pglite-socket` (PostgreSQL для тестов), `@types/*`.
+- **`overrides`** в `package.json`: `glob ^14.0.7`, `minimatch ^11.0.10`. Это транзитивные зависимости `node-pg-migrate@9`, который сам объявляет `glob ~13.0.0`; в ветках 13.x / 10.x нет исправлений для GHSA-qxr8-q827-836c, GHSA-g3hv-75wg-m249 и GHSA-c859-jr93-m5j4. С overrides `npm audit` показывает 0 уязвимостей; тесты и миграции up/down проверены. При обновлении `node-pg-migrate` overrides нужно пересмотреть — подробности в [docs/PLAN.md](docs/PLAN.md#открытые-вопросы-backend).
+
+## Тесты
+
+Тесты в `tests/`: health, ошибки, валидация, env, CORS, плагин БД, миграции, RLS и права ролей Supabase (эмуляция), защита `migrate:down` (правила и CLI), seed (идемпотентность), контент курса (эталонные решения проходят тесты задач). Тесты БД работают на настоящем движке PostgreSQL (PGlite или `TEST_DATABASE_URL`), без моков.
+
+### Тестовые роли PostgreSQL и их очистка
+
+`tests/security.test.ts` эмулирует Supabase. Если ролей `anon`, `authenticated`, `service_role`, `codequest_rls_probe` нет, он создаёт их (`NOLOGIN`) и помечает комментарием `codequest-tests: created by tests/security.test.ts, …`. Существующие роли тест не создаёт заново, не помечает и не удаляет.
+
+- **PGlite (по умолчанию):** роли живут только в памяти процесса теста и исчезают сами. Ничего чистить не нужно.
+- **`TEST_DATABASE_URL`:** роли — объекты всего сервера PostgreSQL, поэтому после прогона они **остаются** на нём. Тесты их автоматически **не удаляют**: на сервере могут быть настоящие роли с теми же именами (например, в Supabase).
+
+Удалять вручную можно, только если выполнены **все** условия:
+1. сервер — отдельный тестовый или локальный PostgreSQL, **не Supabase и не production**;
+2. у роли стоит метка `codequest-tests` — значит, её создал тест;
+3. роль никто не использует, кроме тестовых баз.
+
+```sql
+-- 1. Посмотреть, какие роли созданы тестами (только с меткой):
+select rolname, shobj_description(oid, 'pg_authid') as comment
+  from pg_roles
+ where rolname in ('anon', 'authenticated', 'service_role', 'codequest_rls_probe')
+   and shobj_description(oid, 'pg_authid') like 'codequest-tests:%';
+
+-- 2. Для каждой такой роли — в КАЖДОЙ базе, где она получала права (тестовой базе):
+DROP OWNED BY codequest_rls_probe;   -- снимает выданные ей права в текущей базе
+-- 3. Затем один раз на сервере:
+DROP ROLE codequest_rls_probe;
+```
+
+Роль без метки не удалять: её создали не тесты.
+
+## Документация
+
+- [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md) — полное техническое задание CodeQuest: каким должен быть продукт (одинаковая копия лежит во frontend)
+- [docs/API.md](docs/API.md) — действующий контракт API для web и mobile
+- [docs/PLAN.md](docs/PLAN.md) — план реализации backend до демо (B0–B10) и статус задач
+- [AGENTS.md](AGENTS.md) — структура, архитектурные решения и правила кода
+
+## Деплой (Render)
+
+Ещё не выполнялся (задача B10). Предполагаемая настройка: build — `npm ci && npm run build`, start — `npm start`, health check — `/health`, миграции — отдельной командой `npm run migrate` (Pre-Deploy Command или вручную). Переменные задаются в настройках сервиса на Render.
+
+## Ограничения MVP (планируемые)
+
+- Один язык курсов — JavaScript (ТЗ: «один законченный курс JavaScript»).
+- Код пользователя будет исполняться в отдельном дочернем процессе с таймаутом и лимитом памяти. Это не полноценная песочница уровня Judge0/Piston (ТЗ допускает ограниченную песочницу для MVP).
+- Остальное, что не входит в MVP, — [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md#21-mvp-и-этапы-развития-тз-8-10).

@@ -1,0 +1,231 @@
+# CodeQuest API — контракт
+
+Контракт для web (Next.js) и mobile (Flutter). Любое изменение эндпоинта сначала фиксируется здесь.
+
+- **Base URL (локально):** `http://localhost:4000`
+- **Base URL (production):** будет добавлен после деплоя на Render (B10).
+- **Формат:** JSON, `Content-Type: application/json`, UTF-8.
+- **Лимит тела запроса:** 100 КБ.
+
+> Раздел «Реализовано» описывает только то, что есть в коде и покрыто тестами. Всё остальное — в разделе «Запланировано».
+
+---
+
+## Формат ответов
+
+### Успех
+
+```json
+{ "data": { ... } }
+```
+
+Для списков позже добавится `meta` (пагинация) — пока ни один эндпоинт его не возвращает.
+
+### Ошибка
+
+Все ошибки, включая 404 и 500, приходят в одном формате:
+
+```json
+{
+  "error": {
+    "code": "VALIDATION_ERROR",
+    "message": "Некорректные данные запроса",
+    "details": [ { "path": "body.name", "message": "..." } ]
+  }
+}
+```
+
+| Поле | Тип | Описание |
+|---|---|---|
+| `error.code` | string | машинный код, на него опирается клиент |
+| `error.message` | string | человекочитаемое сообщение (на русском), можно показывать пользователю |
+| `error.details` | any, необязательно | подробности; есть только у некоторых кодов |
+
+Stack trace и внутренние тексты ошибок в ответ никогда не попадают.
+
+### Коды ошибок (реализованы)
+
+| HTTP | `code` | Когда | `details` |
+|---|---|---|---|
+| 400 | `INVALID_JSON` | тело запроса с `Content-Type: application/json` не разбирается как JSON | нет |
+| 400 | `VALIDATION_ERROR` | params/query/body не прошли zod-схему эндпоинта (middleware `validate`) | массив `{ path, message }`, `path` вида `body.name`, `params.id`, `query.page` |
+| 401 | `UNAUTHORIZED` | нет заголовка `Authorization: Bearer`, токен поддельный, просрочен или пользователь удалён | нет |
+| 401 | `INVALID_CREDENTIALS` | неверный email или пароль при входе (одно сообщение для обоих случаев) | нет |
+| 404 | `NOT_FOUND` | нет такого маршрута (или метода на маршруте) | нет |
+| 409 | `EMAIL_TAKEN` | регистрация с email, который уже занят | нет |
+| 413 | `PAYLOAD_TOO_LARGE` | тело больше 100 КБ | нет |
+| 429 | `RATE_LIMITED` | превышен лимит запросов (см. раздел «Лимиты») | нет |
+| 500 | `INTERNAL_ERROR` | непредвиденная ошибка сервера; подробности — только в логах | нет |
+| 503 | `SERVICE_UNAVAILABLE` | `/health`: база данных не ответила | нет |
+
+Тексты `details[].message` у `VALIDATION_ERROR` — на русском (zod 4, локаль `ru`). Клиент опирается на `code` и `path`, текст можно показывать пользователю.
+
+---
+
+## Реализовано
+
+### `GET /health`
+
+Проверка, что API запущен **и база данных отвечает** (`select 1`, ждём не дольше 2 с). Без авторизации. Используется как health check на Render.
+
+**Ответ `200`** — API и БД работают:
+
+```json
+{ "data": { "status": "ok" } }
+```
+
+**Ответ `503`** — API работает, но БД не ответила:
+
+```json
+{ "error": { "code": "SERVICE_UNAVAILABLE", "message": "База данных недоступна" } }
+```
+
+Других методов на `/health` нет: например, `POST /health` → `404 NOT_FOUND`.
+
+Пример:
+
+```bash
+curl http://localhost:4000/health
+```
+
+### Любой неизвестный маршрут
+
+**Ответ `404`:**
+
+```json
+{ "error": { "code": "NOT_FOUND", "message": "Маршрут GET /nope не найден" } }
+```
+
+### Битый JSON в теле
+
+```bash
+curl -X POST http://localhost:4000/health -H "Content-Type: application/json" -d "{bad"
+```
+
+**Ответ `400`:**
+
+```json
+{ "error": { "code": "INVALID_JSON", "message": "Тело запроса — некорректный JSON" } }
+```
+
+Разбор тела происходит до поиска маршрута, поэтому битый JSON даёт `400`, даже если маршрута не существует.
+
+---
+
+## CORS (реализовано в B1)
+
+Браузерный клиент может обращаться к API только с origin из списка `CORS_ORIGINS` на backend (точное совпадение). Локально по умолчанию разрешён `http://localhost:3000`; в production список задаётся явно. Preview-домены Vercel автоматически **не** разрешаются.
+
+| Ситуация | Ответ |
+|---|---|
+| `Origin` из списка | обычный ответ + `Access-Control-Allow-Origin: <этот origin>` |
+| Preflight `OPTIONS` от origin из списка | `204`, `Access-Control-Allow-Methods: GET,POST,PATCH,DELETE`, `Access-Control-Allow-Headers: Content-Type,Authorization`, `Access-Control-Max-Age: 600` |
+| `Origin` не из списка | обычный ответ **без** CORS-заголовков (браузер заблокирует чтение); preflight проходит к маршрутам и обычно получает `404` |
+| Без `Origin` (curl, нативный Flutter, health check) | обычный ответ без CORS-заголовков |
+
+- `Vary: Origin` есть во всех ответах.
+- Ответы с ошибками (400/404/413/500) для разрешённого origin тоже содержат `Access-Control-Allow-Origin` — фронт может прочитать `error.message`.
+- **Credentials не поддерживаются**: `Access-Control-Allow-Credentials` не отправляется, `*` не используется. Клиент передаёт токен заголовком `Authorization: Bearer` (с B2), **не** использует cookies и **не** ставит `credentials: "include"` в `fetch`.
+
+## Авторизация (реализовано в B2)
+
+- После `register` / `login` клиент получает `token` (JWT, HS256) и передаёт его в каждом защищённом запросе:
+  `Authorization: Bearer <token>` — одинаково для web и Flutter. Cookies не используются.
+- Срок жизни токена — `JWT_EXPIRES_IN` на backend (по умолчанию `7d`). Просроченный токен → `401 UNAUTHORIZED`: клиент удаляет токен и отправляет на вход.
+- Выход — на клиенте: удалить токен. Отдельного эндпоинта нет.
+- Обновления токена (refresh) нет.
+
+### Объекты
+
+**User**
+
+```json
+{ "id": "3f1c…-uuid", "email": "demo@codequest.dev", "name": "Демо", "createdAt": "2026-12-02T10:00:00.000Z" }
+```
+
+**Profile**
+
+```json
+{ "avatar": null, "locale": "ru", "timezone": "Asia/Bishkek", "dailyGoalXp": 30 }
+```
+
+- `avatar` — строка до 200 символов или `null`. Формат (ссылка, id персонажа) по ТЗ ещё требует уточнения, сервер его не интерпретирует.
+
+**Stats**
+
+```json
+{ "xp": 0, "level": 1, "streakCurrent": 0, "streakBest": 0, "lastActiveDate": null }
+```
+
+- `lastActiveDate` — `"YYYY-MM-DD"` или `null`. XP / уровни / streak начисляются с B7, до этого значения стартовые.
+
+`password_hash` и любые его производные **никогда** не возвращаются.
+
+### `POST /auth/register`
+
+Тело:
+
+| Поле | Тип | Правила |
+|---|---|---|
+| `email` | string | email; пробелы по краям убираются, приводится к нижнему регистру; до 254 символов |
+| `password` | string | от 8 символов и не больше 72 байт в UTF-8 (≈ 36 символов кириллицей) — ограничение bcrypt |
+| `name` | string | пробелы по краям убираются; 1–100 символов |
+
+**`201`:** `{ "data": { "token": "<JWT>", "user": User } }`. Вместе с пользователем создаются его `Profile` (значения по умолчанию) и `Stats`.
+
+Ошибки: `400 VALIDATION_ERROR`, `409 EMAIL_TAKEN`, `429 RATE_LIMITED`.
+
+### `POST /auth/login`
+
+Тело: `{ "email": string, "password": string }`. Email приводится к нижнему регистру так же, как при регистрации; `password` — непустая строка до 1024 символов (длиннее → `400`).
+
+**`200`:** `{ "data": { "token": "<JWT>", "user": User } }`.
+
+Ошибки: `400 VALIDATION_ERROR`, `401 INVALID_CREDENTIALS` (одинаково для неизвестного email и неверного пароля), `429 RATE_LIMITED`.
+
+### `GET /auth/me` 🔒
+
+**`200`:** `{ "data": { "user": User, "profile": Profile, "stats": Stats } }`.
+
+Ошибки: `401 UNAUTHORIZED`.
+
+### `PATCH /auth/me` 🔒
+
+Тело — любое непустое подмножество полей (Profile / Settings):
+
+| Поле | Тип | Правила |
+|---|---|---|
+| `name` | string | 1–100 символов после обрезки пробелов |
+| `avatar` | string \| null | до 200 символов; `null` — убрать аватар |
+| `timezone` | string | IANA-зона в точном написании, например `Asia/Bishkek`, `Europe/Moscow`, `UTC` (значение `Intl.DateTimeFormat().resolvedOptions().timeZone` браузера подходит). Смещения вида `+05:00` и имена в другом регистре (`europe/moscow`) → `400` |
+| `dailyGoalXp` | integer | 5–1000 |
+
+Пустое тело `{}` → `400 VALIDATION_ERROR`. Неизвестные поля отбрасываются.
+
+**`200`:** то же, что `GET /auth/me`, с обновлёнными данными.
+
+Ошибки: `400 VALIDATION_ERROR`, `401 UNAUTHORIZED`.
+
+### Изоляция данных в БД (внутреннее, контракт не меняется)
+
+- Каждый пользователь получает только свои данные — это обеспечивают сервисы API (`where user_id = …` по id из токена).
+- Подготовлен второй уровень защиты в PostgreSQL: id пользователя передаётся в транзакцию (`app.user_id`) для будущих RLS-политик. Сами политики и отдельная роль приложения **ещё не включены** — ждут проверки на реальном Supabase (docs/PLAN.md, B2.1). Для клиентов ничего не меняется.
+
+### Лимиты
+
+- `POST /auth/register` и `POST /auth/login` — **10 запросов в минуту с одного IP** (общий счётчик на оба маршрута). Превышение → `429 RATE_LIMITED`; ответ содержит заголовки `RateLimit-*` и `Retry-After` (секунды).
+
+🔒 — нужен заголовок `Authorization: Bearer <token>`.
+
+## Запланировано (не реализовано)
+
+Маршруты из плана — не контракт, детали фиксируются здесь при реализации задачи.
+
+| Группа | Эндпоинты | Задача |
+|---|---|---|
+| Courses | `GET /courses`, `GET /courses/:id` | B3 |
+| Lessons / Exercises | `GET /lessons/:id`, `GET /exercises/:id`, `POST /exercises/:id/submit` | B4, B6 |
+| Progress | `GET /progress`, `POST /progress/lesson-complete` | B5 |
+| Stats | `GET /stats`, `GET /achievements` | B7 |
+| AI Mentor | `POST /mentor/hint`, `POST /mentor/explain` | B8 |
+| Projects / Arena | `GET /projects`, `GET /projects/:id`, `PATCH /projects/:id/checklist`, `POST /projects/:id/complete`, `GET /arena`, `GET /exercises/:id/review` | B9 |

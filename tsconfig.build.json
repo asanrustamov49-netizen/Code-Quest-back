@@ -1,0 +1,10 @@
+{
+  // Сборка API в dist/ (npm run build). Тесты и seeds в сборку не попадают.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": "./src",
+    "outDir": "./dist",
+    "noEmit": false
+  },
+  "include": ["src"]
+}
