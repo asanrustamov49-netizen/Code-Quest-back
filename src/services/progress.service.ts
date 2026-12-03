@@ -3,6 +3,7 @@ import type { Db } from "../plugins/db";
 import type { LessonCompleteResult, Progress } from "../types/progress";
 import { AppError } from "../utils/AppError";
 import { getCourseLessonStatuses, getLessonAccess, progressPercent } from "./courses.service";
+import { applyReward, type Clock } from "./gamification.service";
 
 export type ProgressService = ReturnType<typeof createProgressService>;
 
@@ -48,7 +49,7 @@ async function nextLessonId(client: PoolClient, userId: string, courseId: number
   return lessons.find((l) => l.status === "current")?.id ?? null;
 }
 
-export function createProgressService(db: Db) {
+export function createProgressService(db: Db, clock: Clock) {
   async function getProgress(userId: string, courseId?: number): Promise<Progress> {
     return db.withUserContext(userId, async (client) => {
       const course = await client.query<{ id: number }>(
@@ -85,7 +86,10 @@ export function createProgressService(db: Db) {
     });
   }
 
-  /** Завершает урок без заданий. Идемпотентно: повторный вызов не меняет `completed_at`. */
+  /**
+   * Завершает урок без заданий. Идемпотентно: повторный вызов не меняет `completed_at` и не даёт XP
+   * (XP урока — один раз, журнал xp_events).
+   */
   async function completeTheoryLesson(userId: string, lessonId: number): Promise<LessonCompleteResult> {
     return db.withUserContext(userId, async (client) => {
       const access = await getLessonAccess(client, userId, lessonId);
@@ -106,7 +110,13 @@ export function createProgressService(db: Db) {
         [userId, lessonId],
       );
 
-      return { lessonId, status: "completed", nextLessonId: await nextLessonId(client, userId, access.courseId) };
+      const lesson = await client.query<{ xp_reward: number }>("select xp_reward from lessons where id = $1", [lessonId]);
+      const reward = await applyReward(client, userId, clock(), {
+        lesson: { id: lessonId, xpReward: lesson.rows[0]!.xp_reward },
+        activity: false,
+      });
+
+      return { lessonId, status: "completed", nextLessonId: await nextLessonId(client, userId, access.courseId), ...reward };
     });
   }
 

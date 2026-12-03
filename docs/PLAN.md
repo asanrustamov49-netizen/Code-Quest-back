@@ -424,7 +424,16 @@ select relname, relrowsecurity, relforcerowsecurity, pg_get_userbyid(relowner) a
 
 - [ ] **Из аудита B1:** хранить начисленный XP с датой (например, новая миграция `submissions.xp_awarded integer NOT NULL DEFAULT 0` или журнал `xp_events`). Без этого не посчитать `todayXp` и дневную цель из ТЗ 3.2: в `user_stats` есть только общий `xp`. Решить до реализации B5/B7.
   - **Решено 2026-12-03 (перед B5):** журнал `xp_events` (`user_id`, `amount`, `reason` — `exercise` | `lesson` | `project`, ссылка на задание / урок / проект, `created_at`), миграция в B7. Колонка `submissions.xp_awarded` не подходит: XP за урок, завершённый через `POST /progress/lesson-complete`, не связан ни с одной попыткой. `todayXp` = сумма `amount` за сегодня в `timezone` пользователя.
-- [ ] Тесты из Review Focus #2 и #5; бонус без подсказки; выдача `first_code` ровно один раз.
+- [x] Тесты из Review Focus #2 и #5; бонус без подсказки; выдача `first_code` ровно один раз.
+
+**Выполнено (2026-12-03):**
+- Контракт — docs/API.md, «Геймификация»: `GET /stats`, `GET /achievements`; в ответах submit и `lesson-complete` — `xpAwarded`, `levelUp`, `newAchievements` (`{ code, title, description, icon }`).
+- Решения по открытым местам: ×1,5 округляется вверх (`5 → 8`); `xpAwarded` включает XP урока; `first_code` — только тип `code`; серия засчитывается верной попыткой (и повторной) или первым завершением урока, неверная — нет; «без подсказки» фиксируется при начислении; `streakCurrent` в `/stats` и `/auth/me` — `0` после пропуска дня; `project_done` — с B9.
+- Интерфейс отличается от плана: вместо `awardForSubmission(client, userId, exercise, usedHint)` — `applyReward(client, userId, now, { exercise?, lesson?, activity })` (общий для submit и `lesson-complete`; подсказку проверяет сам по `hint_usage`). Время — `ApiConfig.now`.
+- Миграция 008 (`008_gamification.sql`): журнал `xp_events` — к решённой форме добавлены `day` (дата в поясе пользователя), `without_hint`, `CHECK` «reason ↔ ссылка», уникальные частичные индексы; права роли на `user_stats` (UPDATE), `user_achievements`, `hint_usage` (чтение).
+- Начисление сериализовано `SELECT … FOR UPDATE` строки `user_stats`. Параллельные попытки проверены только в PGlite (одна сессия).
+- Тесты: `tests/gamification.test.ts` (24: формулы, XP и повтор, подсказка, урок, уровень, `first_code`, серия на границе суток в Asia/Bishkek и после пропуска, `streak_3`, `no_hints_5`, `/stats`, `/achievements`, откат попытки без права UPDATE), `tests/appRole.test.ts` (права 008, начисление под ролью, откат 008). `npm test` 426, `typecheck`, `build` — 0. В одном из трёх полных прогонов упал тест песочницы «нет доступа: setTimeout»: дочерний процесс не успел прислать `ready` за 10 с под нагрузкой (отдельно и в двух других прогонах — зелёный); к B7 не относится, лимит старта пересмотреть в B10.
+- Supabase: на момент миграции пользователей 0 — пересчитывать старый XP не нужно. Пробный прогон Up 008 в `BEGIN … ROLLBACK` с `applyReward` под ролью, затем `npm run migrate` → `008_gamification`. Под `codequest_api`: урок 1 курса JS → XP 8 + 8 + 25, `first_lesson`, `first_code`, повтор → 0, `/stats` `{ xp: 41, todayXp: 41, streakCurrent: 1 }`, `/achievements` 6; тестовый пользователь удалён.
 
 ### B8. AI Mentor
 

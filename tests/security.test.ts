@@ -37,6 +37,10 @@ const FK_INDEX_COLUMNS: Array<[string, string]> = [
   ["hint_usage", "exercise_id"],
   ["lessons", "prerequisite_lesson_id"],
   ["projects", "required_module_id"],
+  ["xp_events", "user_id"],
+  ["xp_events", "exercise_id"],
+  ["xp_events", "lesson_id"],
+  ["xp_events", "project_id"],
 ];
 
 let testDb: TestDatabase;
@@ -258,8 +262,9 @@ describe("RLS и права публичных ролей (эмуляция Supa
   it("откат 002 выключает RLS и удаляет индексы, повторный up снова защищает", async () => {
     await migrate(testDb.url, "up");
 
-    // 003–007 зависят от 002 (права и политики на таблицах с RLS) — откатываем все шесть.
-    expect(await migrate(testDb.url, "down", 6)).toEqual([
+    // 003–008 зависят от 002 (права и политики на таблицах с RLS) — откатываем все семь.
+    expect(await migrate(testDb.url, "down", 7)).toEqual([
+      "008_gamification",
       "007_submissions_result",
       "006_progress_write",
       "005_submissions_insert",
@@ -279,6 +284,7 @@ describe("RLS и права публичных ролей (эмуляция Supa
       "005_submissions_insert",
       "006_progress_write",
       "007_submissions_result",
+      "008_gamification",
     ]);
     expect(await publicRoleGrants()).toEqual([]);
   });

@@ -249,7 +249,8 @@ describe("POST /exercises/:id/submit", () => {
       passed: true,
       feedback: expect.any(String),
       lessonCompleted: false,
-      xpAwarded: 0,
+      xpAwarded: 8, // xp_reward 5 × 1,5 без подсказки (B7)
+      levelUp: false,
       newAchievements: [],
     });
 
@@ -332,7 +333,8 @@ describe("POST /exercises/:id/submit", () => {
       ],
       output: "отладка\nотладка",
       lessonCompleted: false,
-      xpAwarded: 0,
+      xpAwarded: 8, // xp_reward 5 × 1,5 без подсказки (B7)
+      levelUp: false,
       newAchievements: [],
     });
     expect(JSON.stringify(res.body)).not.toMatch(SECRET_RE);

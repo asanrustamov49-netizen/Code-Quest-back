@@ -1,3 +1,5 @@
+import type { AchievementInfo } from "./gamification";
+
 import type { LessonStatus } from "./courses";
 
 export type ExerciseType = "choice" | "concept" | "fill_blank" | "predict_output" | "code" | "fix_bug";
@@ -50,8 +52,9 @@ export type SubmitResult = {
   output?: string;
   /** Эта попытка завершила урок (все задания урока решены). */
   lessonCompleted: boolean;
-  /** До B7 — всегда 0. */
+  /** XP за первое верное решение задания + XP урока, если попытка его завершила. */
   xpAwarded: number;
-  /** До B7 — всегда []. */
-  newAchievements: unknown[];
+  levelUp: boolean;
+  /** Достижения, полученные этой попыткой. */
+  newAchievements: AchievementInfo[];
 };

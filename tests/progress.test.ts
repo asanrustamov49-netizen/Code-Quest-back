@@ -216,19 +216,19 @@ describe("GET /progress", () => {
 });
 
 describe("POST /progress/lesson-complete", () => {
-  it("урок без заданий: 200 и следующий урок; повторный вызов — тот же ответ", async () => {
+  it("урок без заданий: 200 и следующий урок; повторный вызов — тот же ответ, но без XP", async () => {
     const user = await newUser();
     await solveL1(user.token);
 
     const res = await completeLesson(user.token, { lessonId: ids.l2 });
     expect(res.status).toBe(200);
-    expect(res.body.data).toEqual({ lessonId: ids.l2, status: "completed", nextLessonId: ids.l3 });
+    expect(res.body.data).toEqual({ lessonId: ids.l2, status: "completed", nextLessonId: ids.l3, xpAwarded: 10, levelUp: false, newAchievements: [] });
     const completedAt = (await progressRow(user.id, ids.l2))?.completed_at;
     expect(completedAt).toBeInstanceOf(Date);
 
     const again = await completeLesson(user.token, { lessonId: ids.l2 });
     expect(again.status).toBe(200);
-    expect(again.body.data).toEqual(res.body.data);
+    expect(again.body.data).toEqual({ ...res.body.data, xpAwarded: 0 });
     expect((await progressRow(user.id, ids.l2))?.completed_at).toEqual(completedAt);
   });
 

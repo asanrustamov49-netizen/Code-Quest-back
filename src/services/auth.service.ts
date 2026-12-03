@@ -7,6 +7,7 @@ import { DEFAULT_BCRYPT_ROUNDS, hashPassword, MAX_PASSWORD_BYTES, passwordByteLe
 import type { LoginInput, RegisterInput, UpdateMeInput } from "../schemas/auth.schema";
 import type { AuthResult, Me, PublicUser } from "../types/auth";
 import { AppError } from "../utils/AppError";
+import { effectiveStreak, localDate, type Clock } from "./gamification.service";
 
 export type AuthServiceConfig = {
   jwtSecret: string;
@@ -31,7 +32,7 @@ function invalidCredentials(): AppError {
   return new AppError(401, "INVALID_CREDENTIALS", "Неверный email или пароль");
 }
 
-export function createAuthService(db: Db, config: AuthServiceConfig) {
+export function createAuthService(db: Db, config: AuthServiceConfig, clock: Clock = () => new Date()) {
   const rounds = config.bcryptRounds ?? DEFAULT_BCRYPT_ROUNDS;
   const jwtConfig = { secret: config.jwtSecret, expiresIn: config.jwtExpiresIn };
 
@@ -127,7 +128,8 @@ export function createAuthService(db: Db, config: AuthServiceConfig) {
       stats: {
         xp: row.xp,
         level: row.level,
-        streakCurrent: row.streak_current,
+        // Как в GET /stats: прерванная серия показывается как 0.
+        streakCurrent: effectiveStreak(row.streak_current, row.last_active_date, localDate(clock(), row.timezone)),
         streakBest: row.streak_best,
         lastActiveDate: row.last_active_date,
       },

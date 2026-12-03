@@ -6,6 +6,7 @@ import { SandboxBusyError, type Sandbox, type SandboxResult, type TestCase } fro
 import { answerSchemaFor, checkAnswer, isCheckableType } from "./checkers";
 import { codeAnswerSchema, codeFeedback, toPublicTests, type PublicTestResult } from "./checkers/code";
 import { getLessonAccess } from "./courses.service";
+import { applyReward, type Clock } from "./gamification.service";
 import { completeLessonIfSolved, startLesson } from "./progress.service";
 
 export type ExercisesService = ReturnType<typeof createExercisesService>;
@@ -77,7 +78,7 @@ type CheckedAnswer = {
   output?: string;
 };
 
-export function createExercisesService(db: Db, sandbox: Sandbox) {
+export function createExercisesService(db: Db, sandbox: Sandbox, clock: Clock) {
   async function getExercise(userId: string, exerciseId: number): Promise<Exercise> {
     return db.withUserContext(userId, async (client) => {
       const { rows } = await client.query<ExerciseRow>(`select ${EXERCISE_COLUMNS} from exercises e where e.id = $1`, [exerciseId]);
@@ -91,12 +92,21 @@ export function createExercisesService(db: Db, sandbox: Sandbox) {
   /**
    * Три шага: (1) задание, доступ и форма ответа — транзакция; (2) проверка — для кода в песочнице,
    * **вне транзакции**, чтобы зависший запуск не держал соединение пула; (3) запись попытки и
-   * завершение урока (B5) — транзакция (сюда же встанет начисление XP, B7).
+   * завершение урока (B5) и начисление XP / серии / достижений (B7) — транзакция.
    */
   async function submit(userId: string, exerciseId: number, answer: Record<string, unknown>): Promise<SubmitResult> {
     const exercise = await db.withUserContext(userId, async (client) => {
-      const { rows } = await client.query<{ lesson_id: number; type: ExerciseType; answer: unknown; tests: TestCase[] | null }>(
-        "select e.lesson_id, e.type, e.answer, e.tests from exercises e where e.id = $1",
+      const { rows } = await client.query<{
+        lesson_id: number;
+        type: ExerciseType;
+        answer: unknown;
+        tests: TestCase[] | null;
+        xp_reward: number;
+        lesson_xp_reward: number;
+      }>(
+        `select e.lesson_id, e.type, e.answer, e.tests, e.xp_reward, l.xp_reward as lesson_xp_reward
+           from exercises e join lessons l on l.id = e.lesson_id
+          where e.id = $1`,
         [exerciseId],
       );
       const row = rows[0];
@@ -126,13 +136,21 @@ export function createExercisesService(db: Db, sandbox: Sandbox) {
     }
 
     const passed = checked.status === "passed";
-    const lessonCompleted = await db.withUserContext(userId, async (client) => {
+    const { lessonCompleted, reward } = await db.withUserContext(userId, async (client) => {
       await startLesson(client, userId, exercise.lesson_id);
       await client.query(
         "insert into submissions (user_id, exercise_id, answer, status, result) values ($1, $2, $3::jsonb, $4, $5::jsonb)",
         [userId, exerciseId, JSON.stringify(checked.answer), checked.status, checked.result === undefined ? null : JSON.stringify(checked.result)],
       );
-      return passed && (await completeLessonIfSolved(client, userId, exercise.lesson_id));
+      if (!passed) return { lessonCompleted: false, reward: { xpAwarded: 0, levelUp: false, newAchievements: [] } };
+
+      const completed = await completeLessonIfSolved(client, userId, exercise.lesson_id);
+      const reward = await applyReward(client, userId, clock(), {
+        exercise: { id: exerciseId, xpReward: exercise.xp_reward },
+        ...(completed ? { lesson: { id: exercise.lesson_id, xpReward: exercise.lesson_xp_reward } } : {}),
+        activity: true,
+      });
+      return { lessonCompleted: completed, reward };
     });
 
     return {
@@ -141,8 +159,7 @@ export function createExercisesService(db: Db, sandbox: Sandbox) {
       feedback: checked.feedback,
       ...(checked.tests === undefined ? {} : { tests: checked.tests, output: checked.output ?? "" }),
       lessonCompleted,
-      xpAwarded: 0,
-      newAchievements: [],
+      ...reward,
     };
   }
 

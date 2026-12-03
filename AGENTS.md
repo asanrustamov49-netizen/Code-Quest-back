@@ -5,7 +5,7 @@ CodeQuest — игровая платформа для изучения прог
 
 Это **отдельный репозиторий backend**. Frontend (Next.js, Vercel) и mobile (Flutter) живут в своих репозиториях и общаются с API только по REST. Контракт для них — [docs/API.md](docs/API.md): любое изменение эндпоинта сначала фиксируется там.
 
-**Выполнено:** B0 (каркас), B1 (БД, миграции, seed, CORS), исправления по аудиту B1 (B1.1, B1.2), B2 (авторизация) и B2.1 (роль приложения `codequest_app` и RLS-политики, миграция 003; применено на Supabase), B3 (курсы и карта прогресса, миграция 004), B4 (уроки и задания без кода, миграция 005), B5 (прогресс, миграция 006), B6 (песочница для кода, миграция 007). Следующая задача — B7 (XP, уровни, streak, достижения).
+**Выполнено:** B0 (каркас), B1 (БД, миграции, seed, CORS), исправления по аудиту B1 (B1.1, B1.2), B2 (авторизация) и B2.1 (роль приложения `codequest_app` и RLS-политики, миграция 003; применено на Supabase), B3 (курсы и карта прогресса, миграция 004), B4 (уроки и задания без кода, миграция 005), B5 (прогресс, миграция 006), B6 (песочница для кода, миграция 007), B7 (XP, уровни, серия, достижения, миграция 008). Следующая задача — B8 (AI Mentor).
 
 Полное техническое задание продукта — [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md).
 
@@ -49,15 +49,15 @@ backend/
 │   ├── index.ts          env → пул БД → проверка БД → createApi → listen; SIGTERM/SIGINT
 │   ├── createApi.ts      createApi({ corsOrigins, db, auth, … }) — сборка приложения без listen (импортируют тесты)
 │   ├── config/           env.ts, zod.ts (русская локаль zod)
-│   ├── routes/           health.routes.ts, auth.routes.ts, courses.routes.ts, lessons.routes.ts, exercises.routes.ts, progress.routes.ts
+│   ├── routes/           health.routes.ts, auth.routes.ts, courses.routes.ts, lessons.routes.ts, exercises.routes.ts, progress.routes.ts, stats.routes.ts (/stats, /achievements)
 │   ├── middlewares/      cors.ts, errorHandler.ts, notFound.ts, validate.ts, auth.ts (requireAuth), rateLimit.ts
-│   ├── controllers/      health.controller.ts, auth.controller.ts, courses.controller.ts, lessons.controller.ts, exercises.controller.ts, progress.controller.ts
+│   ├── controllers/      health.controller.ts, auth.controller.ts, courses.controller.ts, lessons.controller.ts, exercises.controller.ts, progress.controller.ts, stats.controller.ts
 │   ├── schemas/          params.schema.ts (idParamsSchema), auth.schema.ts, courses.schema.ts, exercises.schema.ts, progress.schema.ts
-│   ├── types/            auth.ts, courses.ts, exercises.ts, progress.ts, express.d.ts (req.user)
-│   ├── services/         auth.service.ts, courses.service.ts, lessons.service.ts, exercises.service.ts, progress.service.ts, checkers/ (проверка ответов без кода)
+│   ├── types/            auth.ts, courses.ts, exercises.ts, progress.ts, gamification.ts, express.d.ts (req.user)
+│   ├── services/         auth.service.ts, courses.service.ts, lessons.service.ts, exercises.service.ts, progress.service.ts, gamification.service.ts, achievements.service.ts, checkers/ (проверка ответов без кода)
 │   ├── plugins/          db.ts, logger.ts, jwt.ts, password.ts, sandbox/ (index.ts — fork и очередь, runner.ts — дочерний процесс)  (ai.ts — B8)
 │   └── utils/            AppError.ts
-├── migrations/           001_init.sql, 002_security_indexes.sql, 003_app_role_rls.sql, 004_courses_progress_read.sql, 005_submissions_insert.sql, 006_progress_write.sql, 007_submissions_result.sql — SQL-миграции node-pg-migrate
+├── migrations/           001_init.sql, 002_security_indexes.sql, 003_app_role_rls.sql, 004_courses_progress_read.sql, 005_submissions_insert.sql, 006_progress_write.sql, 007_submissions_result.sql, 008_gamification.sql — SQL-миграции node-pg-migrate
 ├── seeds/                index.ts (CLI), seedDatabase.ts, demo-user.ts, course-js.ts, achievements.ts, projects.ts, types.ts
 ├── scripts/              migrateDownGuard.ts — служебные CLI-проверки (не код API, в dist не попадают)
 ├── tests/                *.test.ts + helpers/ (testDatabase.ts, testApi.ts, runSeedCode.ts)
@@ -164,6 +164,15 @@ backend/
 - Скрытые тесты: клиенту только «Скрытый тест N» и `passed`; полный результат — в `submissions.result` (миграция 007: `INSERT (result)`, чтения нет).
 - `tests/sandbox.test.ts` прогоняет эталоны и стартовый код всех `code` / `fix_bug` seed-курса через настоящую песочницу.
 
+### B7 — геймификация
+- Правила (XP, уровень, серия, дневная цель, достижения) — docs/API.md, «Геймификация»; формулы — чистые функции в `gamification.service.ts` (`levelForXp`, `exerciseXp`, `nextStreak`, `effectiveStreak`, `localDate`).
+- **Время** — `ApiConfig.now` (по умолчанию `new Date()`), передаётся в сервисы как `Clock`. Дата дня — в JS (`Intl`, `timezone` профиля), в SQL передаётся готовая `date`: часовой пояс проверен по `Intl`, PostgreSQL может знать не все имена.
+- **Начисление** — `applyReward(client, userId, now, { exercise?, lesson?, activity })` в той же транзакции, что запись попытки (submit, шаг 3) или завершение урока-теории. Первым делом `select … from user_stats … for update` — начисления пользователя идут по очереди. Порядок блокировок: `user_progress` → `user_stats`; не менять.
+- Журнал `xp_events` (миграция 008): одна строка на начисление, `day` — дата в поясе пользователя (`todayXp`), `without_hint` фиксируется при начислении. «Первое решение / завершение» = вставка прошла (`on conflict … do nothing` по уникальным частичным индексам).
+- Серия засчитывается верной попыткой (в том числе повторной) или первым завершением урока. Хранимый `streak_current` после пропуска дня устаревает — показывать только через `effectiveStreak` (`/stats` и `/auth/me`).
+- Достижения — `grantAchievements` (`achievements.service.ts`), счётчики по `criteria.type`; `projects_completed` — B9 (у роли нет доступа к `user_projects`).
+- Миграция 008: `xp_events` (SELECT/INSERT своих), `user_stats` UPDATE (`xp, level, streak_*, last_active_date, updated_at`) + `self_update`, `user_achievements` SELECT/INSERT, `hint_usage` SELECT (`user_id, exercise_id`).
+
 ### B1 — CORS
 - `middlewares/cors.ts` (пакет `cors`) подключён **первым** в `createApi`, поэтому CORS-заголовки есть и у ответов с ошибками.
 - Только точное совпадение с allowlist `CORS_ORIGINS`; `*` и `origin: true` запрещены; `credentials` выключены (авторизация — Bearer JWT, не cookies). Если когда-нибудь появятся cookies — отдельное решение с пересмотром политики.
@@ -180,7 +189,6 @@ backend/
 
 Правила для будущих задач (ещё не реализованы, но обязательны, когда до них дойдёт):
 - Rate limit на `/mentor/*` (B8) — по образцу `middlewares/rateLimit.ts`.
-- XP начисляется только за **первое** успешное решение задания (B7).
 
 ## Тесты
 - Эндпоинты — через `startTestApi()` / `createApi(testApiConfig(db))` + `supertest`, без запуска сервера.

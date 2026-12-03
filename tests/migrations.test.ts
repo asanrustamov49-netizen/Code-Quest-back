@@ -2,7 +2,7 @@ import { Client } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { migrate, resetDatabase, startTestDatabase, type TestDatabase } from "./helpers/testDatabase";
 
-const ALL_MIGRATIONS = ["001_init", "002_security_indexes", "003_app_role_rls", "004_courses_progress_read", "005_submissions_insert", "006_progress_write", "007_submissions_result"];
+const ALL_MIGRATIONS = ["001_init", "002_security_indexes", "003_app_role_rls", "004_courses_progress_read", "005_submissions_insert", "006_progress_write", "007_submissions_result", "008_gamification"];
 
 const EXPECTED_TABLES = [
   "achievements",
@@ -20,6 +20,7 @@ const EXPECTED_TABLES = [
   "user_projects",
   "user_stats",
   "users",
+  "xp_events",
 ];
 
 let testDb: TestDatabase;

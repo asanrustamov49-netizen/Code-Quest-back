@@ -8,6 +8,7 @@ import { notFound } from "./middlewares/notFound";
 import { createRateLimit } from "./middlewares/rateLimit";
 import type { Db } from "./plugins/db";
 import { createSandbox, type Sandbox } from "./plugins/sandbox";
+import { createAchievementsRouter, createStatsRouter } from "./routes/stats.routes";
 import { createAuthRouter } from "./routes/auth.routes";
 import { createCoursesRouter } from "./routes/courses.routes";
 import { createExercisesRouter } from "./routes/exercises.routes";
@@ -16,7 +17,9 @@ import { createLessonsRouter } from "./routes/lessons.routes";
 import { createProgressRouter } from "./routes/progress.routes";
 import { createAuthService } from "./services/auth.service";
 import { createCoursesService } from "./services/courses.service";
+import { createAchievementsService } from "./services/achievements.service";
 import { createExercisesService } from "./services/exercises.service";
+import { createGamificationService, type Clock } from "./services/gamification.service";
 import { createLessonsService } from "./services/lessons.service";
 import { createProgressService } from "./services/progress.service";
 
@@ -39,6 +42,8 @@ export type ApiConfig = {
   sandbox?: Sandbox;
   /** Сколько `/health` ждёт ответа БД, мс (по умолчанию 2000). */
   healthDbTimeoutMs?: number;
+  /** Текущее время для XP, серии и дневной цели (B7). По умолчанию `new Date()`; тесты подменяют. */
+  now?: Clock;
 };
 
 /** Собирает Express-приложение без запуска сервера (его используют тесты). */
@@ -53,7 +58,8 @@ export function createApi(config: ApiConfig): Express {
 
   app.use("/health", createHealthRouter(config.db, config.healthDbTimeoutMs ?? 2000));
 
-  const authService = createAuthService(config.db, config.auth);
+  const clock: Clock = config.now ?? (() => new Date());
+  const authService = createAuthService(config.db, config.auth, clock);
   const requireAuth = createRequireAuth(config.auth.jwtSecret, authService.userExists);
   app.use(
     "/auth",
@@ -65,8 +71,13 @@ export function createApi(config: ApiConfig): Express {
   );
   app.use("/courses", createCoursesRouter({ service: createCoursesService(config.db), requireAuth }));
   app.use("/lessons", createLessonsRouter({ service: createLessonsService(config.db), requireAuth }));
-  app.use("/exercises", createExercisesRouter({ service: createExercisesService(config.db, config.sandbox ?? createSandbox()), requireAuth }));
-  app.use("/progress", createProgressRouter({ service: createProgressService(config.db), requireAuth }));
+  app.use(
+    "/exercises",
+    createExercisesRouter({ service: createExercisesService(config.db, config.sandbox ?? createSandbox(), clock), requireAuth }),
+  );
+  app.use("/progress", createProgressRouter({ service: createProgressService(config.db, clock), requireAuth }));
+  app.use("/stats", createStatsRouter({ service: createGamificationService(config.db, clock), requireAuth }));
+  app.use("/achievements", createAchievementsRouter({ service: createAchievementsService(config.db), requireAuth }));
 
   app.use(notFound);
   app.use(errorHandler);

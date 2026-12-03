@@ -160,7 +160,8 @@ curl -X POST http://localhost:4000/health -H "Content-Type: application/json" -d
 { "xp": 0, "level": 1, "streakCurrent": 0, "streakBest": 0, "lastActiveDate": null }
 ```
 
-- `lastActiveDate` — `"YYYY-MM-DD"` или `null`. XP / уровни / streak начисляются с B7, до этого значения стартовые.
+- `lastActiveDate` — `"YYYY-MM-DD"` (дата в `timezone` пользователя) последнего дня с активностью или `null`. Правила XP, уровня и серии — раздел «Геймификация».
+- `streakCurrent` — текущая серия: если последний активный день раньше вчерашнего (в `timezone` пользователя), серия прервана и здесь `0`, хотя `lastActiveDate` и `streakBest` сохраняются. Так же считает `GET /stats`.
 
 `password_hash` и любые его производные **никогда** не возвращаются.
 
@@ -349,12 +350,19 @@ curl -X POST http://localhost:4000/health -H "Content-Type: application/json" -d
 **`200`:**
 
 ```json
-{ "data": { "status": "passed", "passed": true, "feedback": "Верно!", "lessonCompleted": false, "xpAwarded": 0, "newAchievements": [] } }
+{
+  "data": {
+    "status": "passed", "passed": true, "feedback": "Верно!", "lessonCompleted": false,
+    "xpAwarded": 8, "levelUp": false, "newAchievements": []
+  }
+}
 ```
 
 - `status` — `passed` | `failed`, для `code` / `fix_bug` ещё `error` (код не выполнился: синтаксическая ошибка, исключение, нехватка памяти) и `timeout` (выполнялся дольше лимита); `passed` — `true` только при `passed`.
 - `feedback` — сообщение для ученика на русском. Правильный ответ в нём не раскрывается.
-- `xpAwarded` всегда `0` и `newAchievements` всегда `[]` до B7 (геймификация); поле `levelUp` появится там же.
+- `xpAwarded` — XP, начисленный этой попыткой: за **первое** верное решение задания плюс XP урока, если попытка его завершила (`lessonCompleted: true`). Повторное верное решение и неверная попытка → `0`. Правила — раздел «Геймификация».
+- `levelUp` — `true`, если после этой попытки уровень вырос.
+- `newAchievements` — достижения, полученные этой попыткой: `[{ "code": "first_lesson", "title": "Первый шаг", "description": "…", "icon": "🚀" }]`; обычно `[]`.
 - Только для `code` / `fix_bug`: `tests` — результаты тестов и `output` — что код вывел через `console.log` (строки через `\n`, до 10 000 символов). См. «Проверка кода».
 - `lessonCompleted` — `true`, если именно эта попытка завершила урок (все задания урока решены); при повторных попытках в уже завершённом уроке — `false` (с B5).
 - Каждая попытка (верная и неверная) сохраняется в истории решений.
@@ -374,7 +382,7 @@ curl -X POST http://localhost:4000/health -H "Content-Type: application/json" -d
       { "name": "Скрытый тест 1", "passed": false, "hidden": true }
     ],
     "output": "отладка",
-    "lessonCompleted": false, "xpAwarded": 0, "newAchievements": []
+    "lessonCompleted": false, "xpAwarded": 0, "levelUp": false, "newAchievements": []
   }
 }
 ```
@@ -410,11 +418,77 @@ Query: `courseId` — необязательно, целое положител�
 
 ### `POST /progress/lesson-complete` 🔒
 
-Тело: `{ "lessonId": 5 }` — для уроков **без заданий**. Повторный вызов для завершённого урока — тот же ответ `200`.
+Тело: `{ "lessonId": 5 }` — для уроков **без заданий**. Повторный вызов для завершённого урока — снова `200` (с `xpAwarded: 0`).
 
-**`200`:** `{ "data": { "lessonId": 5, "status": "completed", "nextLessonId": 6 } }` — `nextLessonId` как в `GET /progress`.
+**`200`:**
+
+```json
+{ "data": { "lessonId": 5, "status": "completed", "nextLessonId": 6, "xpAwarded": 10, "levelUp": false, "newAchievements": [] } }
+```
+
+- `nextLessonId` — как в `GET /progress`.
+- `xpAwarded`, `levelUp`, `newAchievements` — как в ответе submit: XP урока начисляется при первом завершении, повторный вызов → `xpAwarded: 0`.
 
 Ошибки: `400 VALIDATION_ERROR`, `401 UNAUTHORIZED`, `403 LESSON_LOCKED`, `404 NOT_FOUND`, `409 LESSON_HAS_EXERCISES` (у урока есть задания — он завершается только через их решение).
+
+## Геймификация (реализовано в B7)
+
+**XP.**
+- Задание: `xpReward` задания — только за **первое** верное решение. Если до этого решения пользователь не брал подсказку AI Mentor по этому заданию (B8), XP ×1,5 с округлением вверх: `5 → 8`, `10 → 15`.
+- Урок: `xp_reward` урока — один раз, при первом завершении (последнее нерешённое задание решено или `POST /progress/lesson-complete` для урока-теории).
+- Повторные решения и повторные завершения XP не дают.
+
+**Уровень:** `level = floor(sqrt(xp / 50)) + 1`: уровень 2 — с 50 XP, 3 — с 200, 4 — с 450. До следующего уровня нужно `50 · level² − xp`.
+
+**Серия (streak).** День считается активным, если в этот день пользователь верно решил задание (в том числе повторно) или завершил урок. Неверные попытки день не засчитывают. Дата — в `timezone` профиля пользователя на момент действия. Первое действие за день: вчера был активный день → серия +1; иначе серия = 1. Повторные действия в тот же день серию не меняют. `streakBest` — лучшая серия.
+
+**Дневная цель:** `todayXp` — XP, начисленный сегодня (дата в `timezone` пользователя); цель — `dailyGoalXp` из профиля (`PATCH /auth/me`).
+
+**Достижения** выдаются автоматически в той же операции, что и XP (submit, lesson-complete), один раз:
+
+| `code` | Условие |
+|---|---|
+| `first_lesson` | завершён 1 урок |
+| `first_code` | верно решено 1 задание типа `code` (`fix_bug` не считается) |
+| `no_hints_5` | 5 заданий решены без подсказки AI (до первого верного решения подсказка не бралась) |
+| `streak_3` | серия 3 дня |
+| `module_done` | завершены все уроки одного модуля |
+| `project_done` | завершён мини-проект — **начнёт выдаваться в B9** (проектов в API пока нет) |
+
+### `GET /stats` 🔒
+
+**`200`:**
+
+```json
+{
+  "data": {
+    "xp": 215, "level": 3, "xpToNextLevel": 235,
+    "streakCurrent": 2, "streakBest": 4,
+    "todayXp": 23, "dailyGoalXp": 30
+  }
+}
+```
+
+- `streakCurrent` — как в `GET /auth/me`: `0`, если серия прервана.
+
+Ошибки: `401 UNAUTHORIZED`.
+
+### `GET /achievements` 🔒
+
+**`200`:** весь каталог, полученные отмечены:
+
+```json
+{
+  "data": [
+    { "code": "first_lesson", "title": "Первый шаг", "description": "Завершите первый урок.", "icon": "🚀", "earned": true, "earnedAt": "2026-12-03T10:15:00.000Z" },
+    { "code": "first_code", "title": "Первый код", "description": "Решите первую задачу на написание кода.", "icon": "💻", "earned": false, "earnedAt": null }
+  ]
+}
+```
+
+- Порядок — порядок каталога (seed). `earnedAt` — ISO-время или `null`.
+
+Ошибки: `401 UNAUTHORIZED`.
 
 ## Запланировано (не реализовано)
 
@@ -422,6 +496,5 @@ Query: `courseId` — необязательно, целое положител�
 
 | Группа | Эндпоинты | Задача |
 |---|---|---|
-| Stats | `GET /stats`, `GET /achievements` | B7 |
 | AI Mentor | `POST /mentor/hint`, `POST /mentor/explain` | B8 |
 | Projects / Arena | `GET /projects`, `GET /projects/:id`, `PATCH /projects/:id/checklist`, `POST /projects/:id/complete`, `GET /arena`, `GET /exercises/:id/review` | B9 |

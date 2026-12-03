@@ -1,3 +1,5 @@
+import type { Reward } from "./gamification";
+
 export type Progress = {
   courseId: number;
   percent: number;
@@ -8,4 +10,4 @@ export type Progress = {
   nextLessonId: number | null;
 };
 
-export type LessonCompleteResult = { lessonId: number; status: "completed"; nextLessonId: number | null };
+export type LessonCompleteResult = { lessonId: number; status: "completed"; nextLessonId: number | null } & Reward;
