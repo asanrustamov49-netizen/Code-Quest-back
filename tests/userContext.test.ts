@@ -1,10 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createDb, USER_CONTEXT_SETTING, type Db } from "../src/plugins/db";
-import { startTestDatabase, type TestDatabase } from "./helpers/testDatabase";
+import { APP_DB_ROLE, createDb, USER_CONTEXT_SETTING, type Db } from "../src/plugins/db";
+import { migrate, resetDatabase, startTestDatabase, type TestDatabase } from "./helpers/testDatabase";
 
 /**
- * Передача id пользователя в транзакцию PostgreSQL (`app.user_id`) и отсутствие утечки
- * между запросами, когда пул отдаёт то же самое соединение.
+ * Передача id пользователя (`app.user_id`) и роли приложения (codequest_app) в транзакцию
+ * PostgreSQL и отсутствие утечки между запросами, когда пул отдаёт то же самое соединение.
  *
  * Пул с max: 1 гарантирует повторное использование соединения; это подтверждается pg_backend_pid().
  * Ограничение PGlite: все клиенты pglite-socket делят ОДНУ сессию Postgres, поэтому настоящая
@@ -18,6 +18,8 @@ let db: Db;
 
 beforeAll(async () => {
   testDb = await startTestDatabase();
+  await resetDatabase(testDb.url);
+  await migrate(testDb.url, "up"); // роль codequest_app создаёт миграция 003
   db = createDb(testDb.url, { max: 1 });
 });
 
@@ -26,13 +28,14 @@ afterAll(async () => {
   await testDb?.stop();
 });
 
-type Snapshot = { userId: string | null; pid: number };
+type Snapshot = { userId: string | null; pid: number; role: string; sessionRole: string };
 
-const SNAPSHOT_SQL = `select current_setting('${USER_CONTEXT_SETTING}', true) as "userId", pg_backend_pid() as pid`;
+const SNAPSHOT_SQL = `select current_setting('${USER_CONTEXT_SETTING}', true) as "userId", pg_backend_pid() as pid,
+  current_user as role, session_user as "sessionRole"`;
 
 /** Пустая строка и NULL одинаково означают «нет пользователя» (после сброса GUC бывает ''). */
 function normalize(row: Snapshot): Snapshot {
-  return { userId: row.userId === "" ? null : row.userId, pid: row.pid };
+  return { ...row, userId: row.userId === "" ? null : row.userId };
 }
 
 async function snapshotOutside(): Promise<Snapshot> {
@@ -45,6 +48,14 @@ describe("withUserContext: контекст внутри транзакции", 
     const inside = await db.withUserContext(USER_A, async (client) => normalize((await client.query<Snapshot>(SNAPSHOT_SQL)).rows[0]!));
 
     expect(inside.userId).toBe(USER_A);
+    expect(inside.role).toBe(APP_DB_ROLE);
+  });
+
+  it("null — анонимный запрос: роль приложения есть, пользователя нет", async () => {
+    const inside = await db.withUserContext(null, async (client) => normalize((await client.query<Snapshot>(SNAPSHOT_SQL)).rows[0]!));
+
+    expect(inside.userId).toBeNull();
+    expect(inside.role).toBe(APP_DB_ROLE);
   });
 
   it("возвращает результат функции", async () => {
@@ -71,6 +82,7 @@ describe("withUserContext: нет утечки на переиспользова
 
     expect(after.pid).toBe(insidePid); // то же соединение из пула
     expect(after.userId).toBeNull();
+    expect(after.role).toBe(after.sessionRole); // роль приложения тоже не осталась
   });
 
   it("после исключения в функции (ROLLBACK) контекст не остаётся", async () => {
@@ -80,7 +92,9 @@ describe("withUserContext: нет утечки на переиспользова
       }),
     ).rejects.toThrow("сбой в обработчике");
 
-    expect((await snapshotOutside()).userId).toBeNull();
+    const after = await snapshotOutside();
+    expect(after.userId).toBeNull();
+    expect(after.role).toBe(after.sessionRole);
   });
 
   it("после ошибки SQL внутри транзакции контекст не остаётся", async () => {
@@ -90,15 +104,18 @@ describe("withUserContext: нет утечки на переиспользова
       }),
     ).rejects.toMatchObject({ code: "22012" });
 
-    expect((await snapshotOutside()).userId).toBeNull();
+    const after = await snapshotOutside();
+    expect(after.userId).toBeNull();
+    expect(after.role).toBe(after.sessionRole);
   });
 
   it("обычная withTransaction после withUserContext не видит пользователя", async () => {
     await db.withUserContext(USER_A, async () => undefined);
 
-    const seen = await db.withTransaction(async (client) => normalize((await client.query<Snapshot>(SNAPSHOT_SQL)).rows[0]!).userId);
+    const seen = await db.withTransaction(async (client) => normalize((await client.query<Snapshot>(SNAPSHOT_SQL)).rows[0]!));
 
-    expect(seen).toBeNull();
+    expect(seen.userId).toBeNull();
+    expect(seen.role).toBe(seen.sessionRole);
   });
 
   it("следующий пользователь на том же соединении видит только себя", async () => {

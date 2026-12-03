@@ -2,7 +2,7 @@ import { Client } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { migrate, resetDatabase, startTestDatabase, type TestDatabase } from "./helpers/testDatabase";
 
-const ALL_MIGRATIONS = ["001_init", "002_security_indexes"];
+const ALL_MIGRATIONS = ["001_init", "002_security_indexes", "003_app_role_rls"];
 
 const EXPECTED_TABLES = [
   "achievements",

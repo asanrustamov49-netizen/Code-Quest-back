@@ -219,7 +219,7 @@
 - [x] `/health` проверяет БД (`select 1` с коротким таймаутом) через переданный `db`; при недоступной БД — `503`. Сейчас после падения БД `/health` продолжает отвечать `200`.
 - [x] `statement_timeout` / `query_timeout` в пуле (`plugins/db.ts`), чтобы зависший запрос не держал соединение вечно.
 - [x] Таймаут на завершение по SIGTERM (`server.closeIdleConnections()` + принудительный выход через N секунд).
-- [ ] **Роль приложения и RLS-политики** — частично: передача id пользователя в транзакцию сделана, роль, `GRANT` и политики (миграция 003) **не сделаны** — ждут проверки настоящего Supabase. Подробности — раздел **B2.1** ниже.
+- [x] **Роль приложения и RLS-политики** — миграция 003, применена на Supabase 2026-12-03. Подробности — раздел **B2.1** ниже.
 
 **CORS вместе с авторизацией (middleware подключён в B1, здесь — проверка на реальных эндпоинтах):**
 - [x] Preflight `OPTIONS /auth/login` (разрешённый `Origin`, `Access-Control-Request-Method: POST`, `Access-Control-Request-Headers: content-type`) → 204, POST и `Content-Type` разрешены.
@@ -240,16 +240,16 @@
 - [x] Тесты (`tests/auth.test.ts`, 49; `tests/demoUser.test.ts`, 5): регистрация → 201; дубль email → `409 EMAIL_TAKEN`; плохой пароль → `401 INVALID_CREDENTIALS` (то же сообщение, что и для несуществующего email); `/auth/me` без токена → 401, с поддельным → 401; в ответе нет `password_hash`; 11-й login за минуту → 429.
 - [x] Регистрация создаёт `user_profiles` и `user_stats` в одной транзакции.
 
-### B2.1. Роль приложения и RLS — подготовка (2026-12-02)
+### B2.1. Роль приложения и RLS — ✅ выполнено (подготовка 2026-12-02, миграция 003 — 2026-12-03)
 
-**Статус:** инфраструктура передачи пользователя в транзакцию сделана и проверена на PGlite. **Миграция 003 (роль, `GRANT`, политики) намеренно не написана**: для безопасного SQL не хватает данных о настоящем Supabase (чек-лист ниже). На production ничего не применялось.
+**Статус:** выполнено. Ниже — история: сначала (2026-12-02) инфраструктура и проект роли без миграции, затем (2026-12-03) проверка Supabase и миграция 003. Итог — подраздел «Миграция 003» в конце B2.1.
 
 **Аудит (на PGlite, 2026-12-02):**
 - API, `npm run migrate` и `npm run seed` подключаются **одной ролью** из `DATABASE_URL` — `postgres`.
 - `postgres` — **владелец** всех 14 таблиц. RLS включён на всех (`relrowsecurity`), `FORCE` — ни на одной, политик — 0. Владелец без `FORCE` RLS не подчиняется, поэтому **сейчас RLS API не ограничивает**: защита данных пользователя держится только на `where user_id = $1` в коде сервисов.
 - На PGlite `postgres` ещё и `SUPERUSER` + `BYPASSRLS`. **О Supabase это ничего не говорит**: там у `postgres` другие атрибуты (`rolsuper`, `rolbypassrls`, `rolcreaterole` нужно посмотреть — см. чек-лист).
 
-**Проект роли (не применён):**
+**Проект роли (2026-12-02; реализован миграцией 003 с уточнениями ниже):**
 - `codequest_app` — групповая роль `NOLOGIN`, на неё выдаются права. Для подключения API — отдельная `codequest_api LOGIN … IN ROLE codequest_app` с паролем из секрета Render. Пароль **не** пишется в миграцию и в git.
 - Атрибуты: `NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION`; не владелец ни одной таблицы → RLS к ней применяется без `FORCE`.
 - Права — **по таблицам**, без `GRANT ALL` и без `ALL TABLES IN SCHEMA`:
@@ -287,11 +287,46 @@ select relname, relrowsecurity, relforcerowsecurity, pg_get_userbyid(relowner) a
 4. Default privileges проекта: не получит ли новая роль права автоматически, и не выдаёт ли Supabase права на будущие таблицы глобально.
 5. Не заняты ли имена `codequest_app` / `codequest_api`.
 
-**Открытые вопросы дизайна (до политик):**
-- Роли — объекты всего сервера: создание роли в миграции затрагивает `migrate:down` и общие тестовые серверы (`TEST_DATABASE_URL`). Вероятно, роль создаётся вне миграций (разовый скрипт / инструкция), а миграция только выдаёт права и создаёт политики, проверяя наличие роли.
-- Запросы **без** пользователя: `login` (поиск по email), `register` (вставка нового пользователя), `userExists` в `requireAuth`. Варианты: `SECURITY DEFINER`-функция для входа, политика вставки, установка контекста из `sub` токена до проверки существования.
-- Будущие чтения чужих данных (B3–B9: например, общие рейтинги, если появятся) — политики пишутся вместе с этими эндпоинтами.
+**Проверено на настоящем Supabase (2026-12-03, проект Code-Quest `<ref>`, регион ap-northeast-1, session pooler):**
+- PostgreSQL **17.12**. `postgres`: `rolsuper = false`, **`rolbypassrls = true`**, **`rolcreaterole = true`**, `rolcanlogin = true`; член ролей `anon` / `authenticated`. Значит: создавать `codequest_app` / `codequest_api` эта роль может; API под `postgres` обходит RLS даже при `FORCE` (BYPASSRLS) — второй уровень защиты возможен **только** под отдельной ролью. Имена `codequest_app` / `codequest_api` свободны.
+- Права по умолчанию до миграций: `postgres` выдавал `anon` / `authenticated` / `service_role` на новые таблицы `D x t m` (TRUNCATE, REFERENCES, TRIGGER, MAINTAIN), на последовательности и функции — ничего. После миграции 002 у `postgres` в `public` остались права только себе. Права по умолчанию от `supabase_admin` (полные для ролей Data API) касаются только объектов, которые создаёт `supabase_admin`; наши таблицы создаёт `postgres`.
+- `npm run migrate` (001 + 002) через session pooler — успешно, повторный запуск — `No migrations to run!`; `npm run seed` — 1 курс, 4 модуля, 12 уроков, 36 заданий, 6 достижений, 3 проекта.
+- RLS: 14 из 14 таблиц, `FORCE` — 0, политик — 0, владелец — `postgres`. Без RLS только `pgmigrations`.
+- У `anon` / `authenticated` / `service_role` нет прав ни на одну таблицу и последовательность `public`. `SET ROLE` в каждую из них → `SELECT users`, `SELECT courses`, `SELECT pgmigrations`, `INSERT courses` → `42501` (12 из 12, в транзакции с откатом).
+- API (`npm run dev`) на этой базе: `/health` 200, register 201, login 200, неверный пароль 401, `GET /auth/me` 200, `PATCH /auth/me` 200, без токена 401. Тестовый пользователь удалён.
+- `migrate:down` для этого `DATABASE_URL` → guard отказывает (код 1) без подключения.
+- SSL: `sslmode=verify-full` (и `require` без libpq-совместимости) → `SELF_SIGNED_CERT_IN_CHAIN`: сертификат подписан CA Supabase, которого нет в Node. Работает `sslmode=require&uselibpqcompat=true` — шифрование **без** проверки сертификата.
+
+**Ещё не проверено:** параллельные транзакции `withUserContext` на разных соединениях настоящего PostgreSQL (`npm test` с `TEST_DATABASE_URL` на рабочий проект запускать **нельзя** — тесты пересоздают схему `public`; нужен отдельный тестовый проект или локальный PostgreSQL).
+
+**Вопросы дизайна (2026-12-02) — как решены в миграции 003:**
+- Роли — объекты всего сервера → миграция создаёт только `codequest_app` (NOLOGIN, `IF NOT EXISTS`, без секретов) и не удаляет её при откате; LOGIN-роль `codequest_api` с паролем — вручную (README).
+- Запросы без пользователя → `login`: `withUserContext(null)` + `SECURITY DEFINER`-функция `auth_user_by_email`; `register`: id генерирует API (`randomUUID`) и ставит его в `app.user_id` до вставки — политика `WITH CHECK (id = …)`; `userExists`: контекст из `sub` токена (чужой или удалённый id → 0 строк → 401).
+- Будущие чтения чужих данных (B3–B9, например рейтинги) и доступ к `submissions` / прогрессу / достижениям / проектам / подсказкам — права и политики добавляются миграциями этих эндпоинтов.
 - Политика на `app.user_id` защищает от ошибок в коде API, **не** от утечки пароля роли: любой, кто подключился ролью приложения, может сам выставить `app.user_id`.
+
+**Миграция 003 (`migrations/003_app_role_rls.sql`) — 2026-12-03:**
+- `codequest_app`: `NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION`, создаётся только если её нет; `GRANT codequest_app TO CURRENT_USER` — владелец может переключаться в неё (PostgreSQL 16+ не даёт создателю права `SET` автоматически).
+- Права (только под текущий код): `USAGE` на `public`; `SELECT` на 6 таблиц контента; `users`: `SELECT (id, email, name, created_at)`, `INSERT (id, email, password_hash, name)`, `UPDATE (name)`; `user_profiles`: `SELECT`, `INSERT (user_id)`, `UPDATE (avatar, timezone, daily_goal_xp, updated_at)`; `user_stats`: `SELECT`, `INSERT (user_id)`. `DELETE`, `TRUNCATE`, DDL, `pgmigrations` и остальные таблицы — нет.
+- 14 политик `TO codequest_app`: `content_read` (`USING (true)`) на контент; `self_select` / `self_insert` / `self_update` на `users` и `user_profiles`, `self_select` / `self_insert` на `user_stats` — по `nullif(current_setting('app.user_id', true), '')::uuid`.
+- `auth_user_by_email(text)` — `SECURITY DEFINER`, `STABLE`, `search_path = pg_catalog, pg_temp`; `REVOKE ALL FROM PUBLIC` (и от ролей Data API), `EXECUTE` только `codequest_app`.
+- Down: функция, политики и права удаляются; роль и членство остаются.
+- Код: `db.withUserContext(userId | null, fn)` — первым **отдельным** запросом `set_config('role', 'codequest_app', true), set_config('app.user_id', …, true)` (смена роли действует со следующего запроса); `auth.service` целиком через него; `APP_DATABASE_URL` в env (обязательна в production; вне production — `DATABASE_URL`), `index.ts` подключает API по ней.
+
+**Тесты (PGlite):**
+- [x] `tests/appRole.test.ts` (20): атрибуты роли; не владелец, нет `CREATE` в `public`; матрица прав по таблицам и колонкам; все политики только `TO codequest_app`; под ролью — пользователь видит только свои строки, без пользователя — 0 строк и контент читается, чужой `UPDATE` → 0 строк, чужой `INSERT` → `42501`, `password_hash` / `submissions` / `pgmigrations` / DDL / изменение контента / удаление → `42501`; функция входа; down → up.
+- [x] `tests/userContext.test.ts` (13): роль и id внутри транзакции, `null`; после COMMIT / исключения / ошибки SQL / в обычной `withTransaction` — ни роли, ни id на том же соединении (`pg_backend_pid` совпадает).
+- [x] `tests/authAppRole.test.ts` (3): без `SELECT` на `user_stats` → `/auth/me` 500, без `EXECUTE` на функцию → login 500, без `INSERT` на `users` → register 500 — доказательство, что API работает под ролью, а не владельцем.
+- [x] `tests/security.test.ts`: политики только для `codequest_app`; функцию входа `anon` / `authenticated` / `service_role` вызвать не могут (`42501`), у PUBLIC нет `EXECUTE`. `tests/env.test.ts`: `APP_DATABASE_URL`.
+- [x] `npm test` (271), `typecheck`, `build`, `npm audit` (0).
+
+**На Supabase (2026-12-03):**
+- [x] Пробный прогон: весь Up 003 в `BEGIN … ROLLBACK` + проверки под ролью (0 пользователей без контекста, только своя строка, чужой `UPDATE` → 0, `password_hash` / DDL / `pgmigrations` → `42501`, функция входа работает); после отката — ни роли, ни политик.
+- [x] `npm run migrate` → `003_app_role_rls`; 14 политик; `codequest_app` без LOGIN и `BYPASSRLS`.
+- [x] `codequest_api` создана с SCRAM-хешем (пароль не уходил в SQL открытым текстом, есть только в локальном `.env`): LOGIN, член только `codequest_app`, без опасных атрибутов.
+- [x] Вход `codequest_api.<ref>` через session pooler — работает. Под ней без переключения роли: `users` → 0 строк; `password_hash`, `pgmigrations`, DDL, `delete from courses`, `delete from users` → `42501`; контент читается.
+- [x] API (`npm run dev`) на `APP_DATABASE_URL`: health 200, register 201, повторный email 409, login 200, неверный пароль 401, `/auth/me` 200, PATCH 200 (запись через политику), без токена 401; `pg_stat_activity` показывает соединение `codequest_api`. Тестовые пользователи удалены.
+- [ ] Render: задать `APP_DATABASE_URL` (codequest_api) — B10.
 
 ### B3. Курсы и карта прогресса
 
@@ -389,18 +424,19 @@ select relname, relrowsecurity, relforcerowsecurity, pg_get_userbyid(relowner) a
   - `curl -i -X OPTIONS <API_URL>/auth/login -H "Origin: <vercel-домен>" -H "Access-Control-Request-Method: POST" -H "Access-Control-Request-Headers: content-type"` → 204 и `Access-Control-Allow-Origin: <vercel-домен>`;
   - тот же запрос с `Origin: https://example.com` → без `Access-Control-Allow-Origin`;
   - в браузере на production URL фронта: логин и загрузка курса без CORS-ошибок в консоли.
+- [ ] Render: переменные — `APP_DATABASE_URL` (роль `codequest_api`, обязательна в production), `JWT_SECRET`, `CORS_ORIGINS`; `DATABASE_URL` (владелец) нужна только для `npm run migrate` / `seed`.
 - [ ] Render: build `npm ci && npm run build`, start `npm start`, health-check `/health`. Миграции — **отдельно**, не при каждом старте API: Pre-Deploy Command `npm run migrate` (проверить доступность этой настройки на выбранном тарифе Render; иначе — запуск `npm run migrate` вручную с машины разработчика против production `DATABASE_URL`). Seed production — вручную `npm run seed` (нужны devDependencies: `tsx`).
 - [ ] Закрепить версию Node в `package.json` → `engines` (из B0: dev-скрипт требует Node 22.9+, проверено на 25.2) и выставить ту же версию на Render.
 - [ ] **Supabase — какое подключение:**
   - `npm run migrate` — **прямое подключение** (`db.<ref>.supabase.co:5432`, по умолчанию только IPv6) или **session pooler** (`<region>.pooler.supabase.com:5432`, есть IPv4). **Не** transaction pooler (порт `6543`): node-pg-migrate держит advisory lock и транзакцию на всю сессию.
   - API на Render — тоже session pooler (у Render нет исходящего IPv6). Проверить вживую.
   - Все команды подключаются одной ролью `postgres`: она становится владельцем таблиц, и RLS к ней не применяется.
-- [ ] **Supabase — проверить RLS и права на настоящем проекте** после `npm run migrate`:
+- [x] **Supabase — проверить RLS и права на настоящем проекте** после `npm run migrate` (2026-12-03, результаты — B2.1; запрос к REST API с anon-ключом не делался — вместо него проверено `SET ROLE anon` → `42501`):
   - `select relname from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind = 'r' and not c.relrowsecurity` → только `pgmigrations`;
   - `select table_name, grantee, privilege_type from information_schema.role_table_grants where table_schema = 'public' and grantee in ('anon', 'authenticated', 'service_role')` → пусто;
   - запрос к `https://<ref>.supabase.co/rest/v1/users` с anon-ключом → ошибка, а не данные.
   - Если права вернулись на новые таблицы — добавить в миграцию явный `REVOKE` и для них.
-- [ ] Supabase: SSL в коде не настраивается — режим задаётся параметром `sslmode` в `DATABASE_URL` (драйвер `pg`). **Проверить**, какой режим работает с сертификатом Supabase (`sslmode=require` в `pg` проверяет сертификат; `sslmode=no-verify` — шифрует без проверки), и зафиксировать в README.
+- [ ] Supabase: SSL в коде не настраивается — режим задаётся параметром `sslmode` в `DATABASE_URL` (драйвер `pg`). **Проверено 2026-12-03:** `verify-full` / `require` → `SELF_SIGNED_CERT_IN_CHAIN`; работает `sslmode=require&uselibpqcompat=true` (шифрование без проверки сертификата, так сейчас в `.env`). Осталось: скачать CA Supabase (Dashboard → Settings → Database → SSL) и перейти на `sslmode=verify-full&sslrootcert=<путь>` локально и на Render.
 - [ ] **Проверить** холодный старт бесплатного Render (засыпает после простоя): либо платный инстанс на время демо, либо внешний ping `/health` раз в 10 мин — критерий 9 «без ручного запуска».
 - [ ] Smoke-скрипт `backend/scripts/smoke.ts`: register → login → courses → submit code → stats против production URL.
 

@@ -1,0 +1,205 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { APP_DB_ROLE, createDb, type Db } from "../src/plugins/db";
+import { migrate, resetDatabase, startTestDatabase, type TestDatabase } from "./helpers/testDatabase";
+
+/**
+ * Миграция 003: роль приложения codequest_app, права и RLS-политики.
+ * API работает под этой ролью: db.withUserContext переключает роль на время транзакции.
+ */
+const USER_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const USER_B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+
+const CONTENT_TABLES = ["courses", "modules", "lessons", "exercises", "achievements", "projects"];
+/** Таблицы, к которым у роли пока нет доступа: права выдаются вместе с эндпоинтами (B4+). */
+const CLOSED_TABLES = ["submissions", "user_progress", "user_achievements", "user_projects", "hint_usage", "pgmigrations"];
+
+let testDb: TestDatabase;
+let db: Db;
+
+beforeAll(async () => {
+  testDb = await startTestDatabase();
+  await resetDatabase(testDb.url);
+  await migrate(testDb.url, "up");
+  db = createDb(testDb.url, { max: 1 });
+});
+
+beforeEach(async () => {
+  await db.query("delete from users");
+  await db.query(
+    `insert into users (id, email, password_hash, name) values
+       ($1, 'a@codequest.dev', '$2a$04$hashA', 'A'), ($2, 'b@codequest.dev', '$2a$04$hashB', 'B')`,
+    [USER_A, USER_B],
+  );
+  await db.query("insert into user_profiles (user_id) values ($1), ($2)", [USER_A, USER_B]);
+  await db.query("insert into user_stats (user_id) values ($1), ($2)", [USER_A, USER_B]);
+});
+
+afterAll(async () => {
+  await db?.close();
+  await testDb?.stop();
+});
+
+async function privilege(sql: string): Promise<boolean> {
+  const { rows } = await db.query<{ ok: boolean }>(`select ${sql} as ok`);
+  return rows[0]!.ok;
+}
+
+describe("роль codequest_app", () => {
+  it("без входа и без опасных атрибутов", async () => {
+    const { rows } = await db.query(
+      `select rolcanlogin, rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, rolreplication
+         from pg_roles where rolname = $1`,
+      [APP_DB_ROLE],
+    );
+
+    expect(rows).toEqual([
+      { rolcanlogin: false, rolsuper: false, rolbypassrls: false, rolcreaterole: false, rolcreatedb: false, rolreplication: false },
+    ]);
+  });
+
+  it("не владеет ни одной таблицей и не может создавать объекты в public", async () => {
+    const { rows } = await db.query<{ n: number }>(
+      "select count(*)::int as n from pg_class where relowner = (select oid from pg_roles where rolname = $1)",
+      [APP_DB_ROLE],
+    );
+
+    expect(rows[0]!.n).toBe(0);
+    expect(await privilege(`has_schema_privilege('${APP_DB_ROLE}', 'public', 'CREATE')`)).toBe(false);
+  });
+
+  it("контент — только чтение", async () => {
+    for (const table of CONTENT_TABLES) {
+      expect(await privilege(`has_table_privilege('${APP_DB_ROLE}', '${table}', 'SELECT')`), table).toBe(true);
+      for (const p of ["INSERT", "UPDATE", "DELETE", "TRUNCATE"]) {
+        expect(await privilege(`has_table_privilege('${APP_DB_ROLE}', '${table}', '${p}')`), `${table} ${p}`).toBe(false);
+      }
+    }
+  });
+
+  it("users: password_hash не читается, менять можно только name, удалять нельзя", async () => {
+    const column = (col: string, p: string) => privilege(`has_column_privilege('${APP_DB_ROLE}', 'users', '${col}', '${p}')`);
+
+    for (const col of ["id", "email", "name", "created_at"]) expect(await column(col, "SELECT"), col).toBe(true);
+    expect(await column("password_hash", "SELECT")).toBe(false);
+    expect(await column("name", "UPDATE")).toBe(true);
+    for (const col of ["id", "email", "password_hash", "created_at"]) expect(await column(col, "UPDATE"), col).toBe(false);
+    expect(await privilege(`has_table_privilege('${APP_DB_ROLE}', 'users', 'DELETE')`)).toBe(false);
+  });
+
+  it("user_profiles / user_stats: нельзя переназначить user_id и удалять строки", async () => {
+    expect(await privilege(`has_column_privilege('${APP_DB_ROLE}', 'user_profiles', 'user_id', 'UPDATE')`)).toBe(false);
+    expect(await privilege(`has_table_privilege('${APP_DB_ROLE}', 'user_stats', 'UPDATE')`)).toBe(false);
+    expect(await privilege(`has_table_privilege('${APP_DB_ROLE}', 'user_profiles', 'DELETE')`)).toBe(false);
+    expect(await privilege(`has_table_privilege('${APP_DB_ROLE}', 'user_stats', 'DELETE')`)).toBe(false);
+  });
+
+  it("к остальным таблицам и pgmigrations доступа нет", async () => {
+    for (const table of CLOSED_TABLES) {
+      expect(await privilege(`has_table_privilege('${APP_DB_ROLE}', '${table}', 'SELECT,INSERT,UPDATE,DELETE')`), table).toBe(false);
+    }
+  });
+
+  it("все политики RLS — только для codequest_app", async () => {
+    const { rows } = await db.query<{ roles: string[] }>("select roles::text[] as roles from pg_policies where schemaname = 'public'");
+
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) expect(row.roles).toEqual([APP_DB_ROLE]);
+  });
+});
+
+describe("политики под ролью приложения (db.withUserContext)", () => {
+  it("пользователь видит только свою строку users, свой профиль и статистику", async () => {
+    const seen = await db.withUserContext(USER_A, async (client) => ({
+      users: (await client.query("select id from users")).rows,
+      profiles: (await client.query("select user_id from user_profiles")).rows,
+      stats: (await client.query("select user_id from user_stats")).rows,
+    }));
+
+    expect(seen).toEqual({ users: [{ id: USER_A }], profiles: [{ user_id: USER_A }], stats: [{ user_id: USER_A }] });
+  });
+
+  it("без пользователя (null) не видно ни одного пользователя, но контент читается", async () => {
+    await db.query(
+      "insert into courses (slug, title, description, language, level) values ('c', 'C', 'd', 'javascript', 'beginner')",
+    );
+    try {
+      const seen = await db.withUserContext(null, async (client) => ({
+        users: (await client.query("select count(*)::int as n from users")).rows[0].n,
+        courses: (await client.query("select count(*)::int as n from courses")).rows[0].n,
+      }));
+
+      expect(seen).toEqual({ users: 0, courses: 1 });
+    } finally {
+      await db.query("delete from courses");
+    }
+  });
+
+  it("изменить чужие данные нельзя: UPDATE не находит строку", async () => {
+    const updated = await db.withUserContext(USER_A, async (client) => {
+      const users = await client.query("update users set name = 'взлом' where id = $1", [USER_B]);
+      const profiles = await client.query("update user_profiles set daily_goal_xp = 999 where user_id = $1", [USER_B]);
+      return [users.rowCount, profiles.rowCount];
+    });
+
+    expect(updated).toEqual([0, 0]);
+    const { rows } = await db.query("select name from users where id = $1", [USER_B]);
+    expect(rows).toEqual([{ name: "B" }]);
+  });
+
+  it("вставить строку от имени другого пользователя нельзя (42501)", async () => {
+    await db.query("delete from user_stats where user_id = $1", [USER_B]);
+
+    await expect(
+      db.withUserContext(USER_A, (client) => client.query("insert into user_stats (user_id) values ($1)", [USER_B])),
+    ).rejects.toMatchObject({ code: "42501" });
+    await expect(
+      db.withUserContext(USER_A, (client) =>
+        client.query("insert into users (id, email, password_hash, name) values ($1, 'c@codequest.dev', 'h', 'C')", [USER_B]),
+      ),
+    ).rejects.toMatchObject({ code: "42501" });
+  });
+
+  it.each([
+    ["password_hash", "select password_hash from users"],
+    ["закрытая таблица", "select * from submissions"],
+    ["журнал миграций", "select * from pgmigrations"],
+    ["DDL", "create table hack (id int)"],
+    ["изменение контента", "delete from courses"],
+    ["удаление пользователя", "delete from users"],
+  ])("запрещено: %s → 42501", async (_case, sql) => {
+    await expect(db.withUserContext(USER_A, (client) => client.query(sql))).rejects.toMatchObject({ code: "42501" });
+  });
+
+  it("auth_user_by_email отдаёт пользователя с хешем без пользовательского контекста", async () => {
+    const rows = await db.withUserContext(null, async (client) =>
+      (await client.query("select id, email, name, password_hash from auth_user_by_email($1)", ["b@codequest.dev"])).rows,
+    );
+
+    expect(rows).toEqual([{ id: USER_B, email: "b@codequest.dev", name: "B", password_hash: "$2a$04$hashB" }]);
+  });
+
+  it("auth_user_by_email: неизвестный email → пусто", async () => {
+    const rows = await db.withUserContext(null, async (client) => (await client.query("select * from auth_user_by_email('nobody@codequest.dev')")).rows);
+
+    expect(rows).toEqual([]);
+  });
+});
+
+describe("откат миграции 003", () => {
+  it("down убирает политики, права и функцию, но оставляет роль; up возвращает всё", async () => {
+    await migrate(testDb.url, "down", 1);
+    try {
+      const policies = await db.query("select 1 from pg_policies where schemaname = 'public'");
+      const grants = await db.query("select 1 from information_schema.role_table_grants where grantee = $1", [APP_DB_ROLE]);
+      const columnGrants = await db.query("select 1 from information_schema.column_privileges where grantee = $1", [APP_DB_ROLE]);
+      const fn = await db.query("select 1 from pg_proc where proname = 'auth_user_by_email'");
+      const role = await db.query("select 1 from pg_roles where rolname = $1", [APP_DB_ROLE]);
+
+      expect([policies.rowCount, grants.rowCount, columnGrants.rowCount, fn.rowCount, role.rowCount]).toEqual([0, 0, 0, 0, 1]);
+    } finally {
+      await migrate(testDb.url, "up");
+    }
+
+    expect(await privilege(`has_table_privilege('${APP_DB_ROLE}', 'courses', 'SELECT')`)).toBe(true);
+  });
+});

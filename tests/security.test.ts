@@ -145,11 +145,33 @@ describe("RLS и права публичных ролей (эмуляция Supa
     expect(rows).toEqual([]);
   });
 
-  it("политик RLS нет: доступ «всем ко всем строкам» не выдаётся", async () => {
+  it("политики RLS есть только для роли приложения: публичным ролям и PUBLIC — ни одной", async () => {
     await migrate(testDb.url, "up");
 
-    const { rows } = await client.query("select tablename, policyname from pg_policies where schemaname = 'public'");
-    expect(rows).toEqual([]);
+    const { rows } = await client.query<{ roles: string[] }>(
+      "select roles::text[] as roles from pg_policies where schemaname = 'public'",
+    );
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.filter((row) => row.roles.join() !== "codequest_app")).toEqual([]);
+  });
+
+  it("функцию входа auth_user_by_email (отдаёт хеш пароля) публичные роли вызвать не могут", async () => {
+    await migrate(testDb.url, "up");
+
+    for (const role of PUBLIC_ROLES) {
+      await client.query(`set role ${role}`);
+      try {
+        await expect(client.query("select * from auth_user_by_email('a@codequest.dev')")).rejects.toMatchObject({
+          code: "42501",
+        });
+      } finally {
+        await client.query("reset role");
+      }
+    }
+    const { rows } = await client.query<{ ok: boolean }>(
+      "select has_function_privilege('public', 'auth_user_by_email(text)', 'EXECUTE') as ok",
+    );
+    expect(rows[0]?.ok).toBe(false);
   });
 
   it("anon, authenticated и service_role не имеют прав ни на одну таблицу и последовательность public", async () => {
@@ -236,13 +258,14 @@ describe("RLS и права публичных ролей (эмуляция Supa
   it("откат 002 выключает RLS и удаляет индексы, повторный up снова защищает", async () => {
     await migrate(testDb.url, "up");
 
-    expect(await migrate(testDb.url, "down", 1)).toEqual(["002_security_indexes"]);
+    // 003 зависит от 002 (политики на таблицах с RLS) — откатываем обе.
+    expect(await migrate(testDb.url, "down", 2)).toEqual(["003_app_role_rls", "002_security_indexes"]);
     const off = await client.query(
       "select count(*)::int n from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relrowsecurity",
     );
     expect(off.rows[0].n).toBe(0);
 
-    expect(await migrate(testDb.url, "up")).toEqual(["002_security_indexes"]);
+    expect(await migrate(testDb.url, "up")).toEqual(["002_security_indexes", "003_app_role_rls"]);
     expect(await publicRoleGrants()).toEqual([]);
   });
 });

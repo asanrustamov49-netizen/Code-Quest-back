@@ -8,7 +8,7 @@ const SHUTDOWN_TIMEOUT_MS = 10_000;
 
 async function main(): Promise<void> {
   const env = parseEnv(process.env);
-  const db = createDb(env.DATABASE_URL);
+  const db = createDb(env.APP_DATABASE_URL);
 
   // Без базы API бесполезен — падаем сразу с понятной причиной, а не на первом запросе.
   try {

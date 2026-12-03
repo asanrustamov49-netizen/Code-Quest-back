@@ -82,9 +82,53 @@ describe("parseEnv", () => {
   });
 });
 
+const APP_URL = "postgres://codequest_api:app-secret-pw@localhost:5432/codequest";
+
+describe("parseEnv: APP_DATABASE_URL (подключение API ролью приложения)", () => {
+  it("вне production без неё API подключается по DATABASE_URL", () => {
+    expect(parseEnv(envWith()).APP_DATABASE_URL).toBe(DATABASE_URL);
+  });
+
+  it("если задана — используется она, а строка владельца (DATABASE_URL) API не нужна", () => {
+    const env = parseEnv({ APP_DATABASE_URL: APP_URL, JWT_SECRET });
+
+    expect(env.APP_DATABASE_URL).toBe(APP_URL);
+    expect(env.DATABASE_URL).toBeUndefined();
+  });
+
+  it("в production обязательна, даже если есть DATABASE_URL", () => {
+    expect(() =>
+      parseEnv(envWith({ NODE_ENV: "production", CORS_ORIGINS: "https://codequest.vercel.app" })),
+    ).toThrow(/APP_DATABASE_URL.*production/);
+  });
+
+  it("в production без DATABASE_URL работает", () => {
+    const env = parseEnv({
+      NODE_ENV: "production",
+      CORS_ORIGINS: "https://codequest.vercel.app",
+      APP_DATABASE_URL: APP_URL,
+      JWT_SECRET,
+    });
+
+    expect(env.APP_DATABASE_URL).toBe(APP_URL);
+  });
+
+  it("отклоняет не-PostgreSQL URL и не показывает значение", () => {
+    let message = "";
+    try {
+      parseEnv(envWith({ APP_DATABASE_URL: "mysql://u:app-top-secret@h/db" }));
+    } catch (error) {
+      message = (error as Error).message;
+    }
+
+    expect(message).toMatch(/APP_DATABASE_URL/);
+    expect(message).not.toContain("app-top-secret");
+  });
+});
+
 describe("parseEnv: DATABASE_URL", () => {
-  it("обязательна", () => {
-    expect(() => parseEnv({})).toThrow(/DATABASE_URL/);
+  it("обязательна, если не задана APP_DATABASE_URL", () => {
+    expect(() => parseEnv({ JWT_SECRET })).toThrow(/DATABASE_URL/);
   });
 
   it("принимает postgres:// и postgresql://", () => {
@@ -123,7 +167,9 @@ describe("parseEnv: CORS_ORIGINS", () => {
   });
 
   it("в production принимает явный список", () => {
-    const env = parseEnv(envWith({ NODE_ENV: "production", CORS_ORIGINS: "https://codequest.vercel.app" }));
+    const env = parseEnv(
+      envWith({ NODE_ENV: "production", CORS_ORIGINS: "https://codequest.vercel.app", APP_DATABASE_URL: APP_URL }),
+    );
 
     expect(env.CORS_ORIGINS).toEqual(["https://codequest.vercel.app"]);
   });

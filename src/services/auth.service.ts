@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import type { JwtExpiresIn } from "../config/env";
 import type { Db } from "../plugins/db";
@@ -45,11 +46,13 @@ export function createAuthService(db: Db, config: AuthServiceConfig) {
 
   async function register(input: RegisterInput): Promise<AuthResult> {
     const passwordHash = await hashPassword(input.password, rounds);
+    // id создаём заранее: политика RLS разрешает вставить только строку с id из app.user_id.
+    const userId = randomUUID();
     try {
-      const user = await db.withTransaction(async (client: PoolClient) => {
+      const user = await db.withUserContext(userId, async (client: PoolClient) => {
         const { rows } = await client.query<UserRow>(
-          `insert into users (email, password_hash, name) values ($1, $2, $3) returning ${USER_COLUMNS}`,
-          [input.email, passwordHash, input.name],
+          `insert into users (id, email, password_hash, name) values ($1, $2, $3, $4) returning ${USER_COLUMNS}`,
+          [userId, input.email, passwordHash, input.name],
         );
         const row = rows[0]!;
         await client.query("insert into user_profiles (user_id) values ($1)", [row.id]);
@@ -66,11 +69,15 @@ export function createAuthService(db: Db, config: AuthServiceConfig) {
   }
 
   async function login(input: LoginInput): Promise<AuthResult> {
-    const { rows } = await db.query<UserRow & { password_hash: string }>(
-      `select ${USER_COLUMNS}, password_hash from users where email = $1`,
-      [input.email],
-    );
-    const row = rows[0];
+    // Пользователь ещё не известен: роль приложения его строку не видит, поэтому поиск —
+    // через SECURITY DEFINER-функцию auth_user_by_email (миграция 003).
+    const row = await db.withUserContext(null, async (client) => {
+      const { rows } = await client.query<UserRow & { password_hash: string }>(
+        `select ${USER_COLUMNS}, password_hash from auth_user_by_email($1)`,
+        [input.email],
+      );
+      return rows[0];
+    });
     const tooLong = passwordByteLength(input.password) > MAX_PASSWORD_BYTES;
     const matches = await verifyPassword(input.password, row?.password_hash ?? (await getDummyHash()));
     if (!row || tooLong || !matches) {
@@ -82,12 +89,14 @@ export function createAuthService(db: Db, config: AuthServiceConfig) {
   /** true, если пользователь с таким id существует. Не-uuid → false (а не ошибка БД). */
   async function userExists(userId: string): Promise<boolean> {
     if (!UUID_RE.test(userId)) return false;
-    const { rowCount } = await db.query("select 1 from users where id = $1", [userId]);
-    return (rowCount ?? 0) > 0;
+    return db.withUserContext(userId, async (client) => {
+      const { rowCount } = await client.query("select 1 from users where id = $1", [userId]);
+      return (rowCount ?? 0) > 0;
+    });
   }
 
   async function getMe(userId: string): Promise<Me | null> {
-    const { rows } = await db.query<
+    const { rows } = await db.withUserContext(userId, (client) => client.query<
       UserRow & {
         avatar: string | null;
         locale: string;
@@ -109,7 +118,7 @@ export function createAuthService(db: Db, config: AuthServiceConfig) {
          join user_stats s on s.user_id = u.id
         where u.id = $1`,
       [userId],
-    );
+    ));
     const row = rows[0];
     if (!row) return null;
     return {
@@ -126,7 +135,7 @@ export function createAuthService(db: Db, config: AuthServiceConfig) {
   }
 
   async function updateMe(userId: string, input: UpdateMeInput): Promise<Me | null> {
-    const found = await db.withTransaction(async (client: PoolClient) => {
+    const found = await db.withUserContext(userId, async (client: PoolClient) => {
       if (input.name !== undefined) {
         const { rowCount } = await client.query("update users set name = $2 where id = $1", [userId, input.name]);
         if (!rowCount) return false;

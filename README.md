@@ -150,7 +150,8 @@ $env:ALLOW_PRODUCTION_MIGRATE_DOWN = "yes"; npm run migrate:down; Remove-Item En
 
 | Переменная | Обязательна | По умолчанию | Назначение |
 |---|---|---|---|
-| `DATABASE_URL` | да | — | строка подключения PostgreSQL: `postgres://user:password@host:5432/dbname`. SSL — параметром `?sslmode=…` в самой строке |
+| `DATABASE_URL` | для migrate / seed — да; для API — если нет `APP_DATABASE_URL` | — | строка подключения **владельца таблиц** (миграции, seed): `postgres://user:password@host:5432/dbname`. SSL — параметром `?sslmode=…` в самой строке |
+| `APP_DATABASE_URL` | в production — да | `DATABASE_URL` (только вне production) | подключение **API** LOGIN-ролью приложения `codequest_api` (см. «Роль приложения на Supabase»). На Supabase логин — `codequest_api.<ref>` |
 | `NODE_ENV` | нет | `development` | `development` / `test` / `production` |
 | `PORT` | нет | `4000` | порт API |
 | `CORS_ORIGINS` | в production — да | `http://localhost:3000` (только вне production) | разрешённые origins фронтенда через запятую: `http://localhost:3000,https://codequest.vercel.app` |
@@ -185,14 +186,18 @@ $env:ALLOW_PRODUCTION_MIGRATE_DOWN = "yes"; npm run migrate:down; Remove-Item En
 - **Миграции** — только через **прямое подключение** (`db.<ref>.supabase.co:5432`, по умолчанию IPv6) или **session pooler** (`<region>.pooler.supabase.com:5432`). Transaction pooler (порт `6543`) не подходит: node-pg-migrate держит блокировку и транзакцию на всю сессию.
 - **Supabase Data API (PostgREST) мы не используем.** Frontend и Flutter работают только через этот API и не получают ни строку подключения, ни ключи Supabase (`anon`, `service_role`).
 
-**Текущая стратегия RLS (B1, временная):**
-- **Backend пока подключается как владелец таблиц.** API, миграции и seed используют одну роль — `postgres` (на pooler логин `postgres.<ref>`), которая создаёт таблицы и владеет ими.
-- **Владелец обходит RLS, потому что `FORCE ROW LEVEL SECURITY` не включён.** Поэтому backend работает без политик и без дополнительных `GRANT`. `FORCE` не включаем без отдельного архитектурного решения: тогда владельцу (и миграциям, и seed) понадобятся собственные политики.
-- RLS включён на всех таблицах **без политик**: любая роль, кроме владельца (и суперпользователя), не видит ни одной строки.
+**Стратегия RLS (миграция 003, с 2026-12-03):**
+- **Две роли.** Миграции и seed работают **владельцем таблиц** (`DATABASE_URL`, на Supabase — `postgres`). API работает ролью приложения `codequest_app`: в production подключается LOGIN-ролью `codequest_api` (член `codequest_app`) по `APP_DATABASE_URL`.
+- **Каждая транзакция API** (`db.withUserContext(userId, fn)`) первым запросом выполняет `set_config('role', 'codequest_app', true)` и `set_config('app.user_id', <id из JWT>, true)` — только на эту транзакцию. Поэтому RLS действует, даже если API подключён строкой владельца (локальная разработка): `codequest_app` не владелец и без `BYPASSRLS`. `FORCE` не нужен и не включён.
+- **Политики только для `codequest_app`:** пользователь видит и меняет только свои `users` / `user_profiles` / `user_stats`; контент — только чтение. Остальные таблицы (`submissions`, прогресс, достижения, проекты, подсказки) роли пока **закрыты** — права и политики добавляют миграции их эндпоинтов. Для остальных ролей RLS без политик скрывает все строки.
+- **`password_hash`** роль приложения не читает: вход — через `SECURITY DEFINER`-функцию `auth_user_by_email(email)` (вызывать может только `codequest_app`).
+- Политика на `app.user_id` защищает от ошибок в коде API, а **не** от утечки пароля роли (подключившийся ею может сам выставить `app.user_id`). От утечки защищает то, что у `codequest_api` нет прав владельца: ни DDL, ни чужих таблиц, ни `pgmigrations`.
 - У ролей `anon`, `authenticated`, `service_role` отозваны все права на таблицы и последовательности `public` и права по умолчанию на будущие объекты.
 - Каждая новая таблица создаётся с `ENABLE ROW LEVEL SECURITY` в той же миграции — это проверяет `tests/security.test.ts`.
-- **Отдельная роль приложения (не владелец) и RLS-политики под нашу JWT-авторизацию — подготовлены, но не включены.** Готова передача id пользователя в транзакцию (`db.withUserContext`, `app.user_id`, только на время транзакции); роль, права и политики (миграция 003) ждут проверки настоящего Supabase. Проект роли и чек-лист — [docs/PLAN.md](docs/PLAN.md), раздел B2.1.
-- **Настоящая проверка на Supabase ещё не выполнена.** Всё проверено только на PGlite с эмуляцией ролей Supabase. Проверка на реальном проекте запланирована в B10, SQL для неё — в [docs/PLAN.md](docs/PLAN.md).
+- Откат 003 убирает политики, права и функцию, но **не удаляет роли** `codequest_app` / `codequest_api` — роли общие для всего сервера.
+- **Проверено на настоящем Supabase (2026-12-03, проект Code-Quest):** миграции 001–003 и seed применены через session pooler; RLS на 14 таблицах; у `anon` / `authenticated` / `service_role` нет прав (`42501`), функцию входа они вызвать не могут. `codequest_api` входит через pooler (`codequest_api.<ref>`), не читает `password_hash` и `pgmigrations`, не выполняет DDL и не меняет контент (`42501`). API под `codequest_api`: health, register, повторный email (409), login, me, PATCH — работают. Подробности — [docs/PLAN.md](docs/PLAN.md), B2.1.
+- **SSL с Supabase:** `?sslmode=require&uselibpqcompat=true` — шифрует, но сертификат не проверяет (CA Supabase нет в Node; `verify-full` даёт `SELF_SIGNED_CERT_IN_CHAIN`). Для проверки сертификата — скачать CA в Dashboard → Settings → Database и указать `sslmode=verify-full&sslrootcert=<путь>`.
+- **`TEST_DATABASE_URL` никогда не направлять на рабочий проект Supabase:** тесты удаляют и пересоздают схему `public`.
 
 ## Зависимости
 
@@ -203,6 +208,20 @@ $env:ALLOW_PRODUCTION_MIGRATE_DOWN = "yes"; npm run migrate:down; Remove-Item En
 ## Тесты
 
 Тесты в `tests/`: health, ошибки, валидация, env, CORS, плагин БД, миграции, RLS и права ролей Supabase (эмуляция), защита `migrate:down` (правила и CLI), seed (идемпотентность), контент курса (эталонные решения проходят тесты задач). Тесты БД работают на настоящем движке PostgreSQL (PGlite или `TEST_DATABASE_URL`), без моков.
+
+### Роль приложения на Supabase (`codequest_api`)
+
+Миграция 003 создаёт групповую роль `codequest_app` (без входа) и её права. LOGIN-роль для API с паролем создаётся **один раз вручную** — пароль не должен попадать в миграции и git:
+
+```sql
+-- под владельцем (postgres), после npm run migrate
+create role codequest_api login password '<длинный случайный пароль>'
+  nosuperuser nobypassrls nocreatedb nocreaterole noreplication inherit in role codequest_app;
+```
+
+- Пароль из SQL-редактора может попасть в журналы Supabase. Надёжнее передать готовый SCRAM-хеш (`password 'SCRAM-SHA-256$4096:…'`) или сменить пароль через `\password codequest_api` в `psql` — он отправляет только хеш. В проекте Code-Quest роль создана именно с SCRAM-хешем, пароль есть только в локальном `.env`.
+- Строка для API: `postgresql://codequest_api.<ref>:<пароль>@aws-1-<регион>.pooler.supabase.com:5432/postgres?sslmode=require&uselibpqcompat=true` → `APP_DATABASE_URL` (локально в `.env`, на Render — в настройках сервиса).
+- Смена пароля: `alter role codequest_api password '…'` (или `\password`) и обновить `APP_DATABASE_URL`.
 
 ### Тестовые роли PostgreSQL и их очистка
 
@@ -230,6 +249,8 @@ DROP ROLE codequest_rls_probe;
 ```
 
 Роль без метки не удалять: её создали не тесты.
+
+Роль `codequest_app` создаёт **миграция 003**, а не тесты, поэтому метки у неё нет. На отдельном тестовом сервере (`TEST_DATABASE_URL`) после прогона она остаётся; удалять её там можно тем же способом (`DROP OWNED BY codequest_app` в каждой тестовой базе, затем `DROP ROLE codequest_app`). **На Supabase её не удалять** — от неё зависит API.
 
 ## Документация
 

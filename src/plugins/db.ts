@@ -7,10 +7,12 @@ export type Db = {
   /** BEGIN → fn(client) → COMMIT; при любой ошибке — ROLLBACK и проброс исходной ошибки. */
   withTransaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T>;
   /**
-   * То же, что withTransaction, но первым запросом транзакции записывает id пользователя
-   * в `app.user_id` (только на эту транзакцию). Для будущих RLS-политик под ролью приложения.
+   * Транзакция под ролью приложения (`codequest_app`, RLS-политики миграции 003): первым запросом
+   * переключает роль и записывает id пользователя в `app.user_id` — только на эту транзакцию.
+   * `null` — запрос без пользователя (вход, регистрация до создания строки).
+   * **Все запросы API к пользовательским данным и контенту — только через этот метод.**
    */
-  withUserContext<T>(userId: string, fn: (client: PoolClient) => Promise<T>): Promise<T>;
+  withUserContext<T>(userId: string | null, fn: (client: PoolClient) => Promise<T>): Promise<T>;
   /** Закрывает пул. Повторный вызов безопасен. */
   close(): Promise<void>;
 };
@@ -29,6 +31,9 @@ export type DbOptions = {
 
 /** Параметр сессии PostgreSQL, где лежит id текущего пользователя (читать: current_setting('app.user_id', true)). */
 export const USER_CONTEXT_SETTING = "app.user_id";
+
+/** Роль приложения (миграция 003): не владелец таблиц, без BYPASSRLS — к ней применяется RLS. */
+export const APP_DB_ROLE = "codequest_app";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -87,13 +92,19 @@ const withTransaction: Db["withTransaction"] = async (fn) => {
     withTransaction,
 
     async withUserContext(userId, fn) {
-      if (!UUID_RE.test(userId)) {
-        throw new Error("withUserContext: userId должен быть uuid");
+      if (userId !== null && !UUID_RE.test(userId)) {
+        throw new Error("withUserContext: userId должен быть uuid или null");
       }
       return withTransaction(async (client) => {
-        // is_local = true: значение живёт до COMMIT/ROLLBACK и не переходит к следующему запросу
-        // на этом же соединении (и подходит для transaction pooler). SET LOCAL не принимает параметров.
-        await client.query("select set_config($1, $2, true)", [USER_CONTEXT_SETTING, userId]);
+        // Отдельным первым запросом: смена роли действует со СЛЕДУЮЩЕГО запроса (в том же запросе
+        // RLS ещё не применяется). is_local = true: роль и id живут до COMMIT/ROLLBACK и не переходят
+        // к следующему запросу на этом соединении; подходит и для transaction pooler.
+        // set_config вместо SET LOCAL — потому что SET не принимает параметров.
+        await client.query("select set_config('role', $1, true), set_config($2, $3, true)", [
+          APP_DB_ROLE,
+          USER_CONTEXT_SETTING,
+          userId ?? "",
+        ]);
         return fn(client);
       });
     },

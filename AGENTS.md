@@ -5,7 +5,7 @@ CodeQuest — игровая платформа для изучения прог
 
 Это **отдельный репозиторий backend**. Frontend (Next.js, Vercel) и mobile (Flutter) живут в своих репозиториях и общаются с API только по REST. Контракт для них — [docs/API.md](docs/API.md): любое изменение эндпоинта сначала фиксируется там.
 
-**Выполнено:** B0 (каркас), B1 (БД, миграции, seed, CORS), исправления по аудиту B1 (B1.1, B1.2) и B2 (авторизация), кроме отдельной роли приложения и RLS-политик — этот пункт ждёт архитектурного решения (см. [docs/PLAN.md](docs/PLAN.md)). Следующая задача — B3 (курсы).
+**Выполнено:** B0 (каркас), B1 (БД, миграции, seed, CORS), исправления по аудиту B1 (B1.1, B1.2), B2 (авторизация) и B2.1 (роль приложения `codequest_app` и RLS-политики, миграция 003; применено на Supabase). Следующая задача — B3 (курсы).
 
 Полное техническое задание продукта — [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md).
 
@@ -57,7 +57,7 @@ backend/
 │   ├── services/         auth.service.ts
 │   ├── plugins/          db.ts, logger.ts, jwt.ts, password.ts  (ai.ts — B8, sandbox/ — B6)
 │   └── utils/            AppError.ts
-├── migrations/           001_init.sql, 002_security_indexes.sql — SQL-миграции node-pg-migrate
+├── migrations/           001_init.sql, 002_security_indexes.sql, 003_app_role_rls.sql — SQL-миграции node-pg-migrate
 ├── seeds/                index.ts (CLI), seedDatabase.ts, demo-user.ts, course-js.ts, achievements.ts, projects.ts, types.ts
 ├── scripts/              migrateDownGuard.ts — служебные CLI-проверки (не код API, в dist не попадают)
 ├── tests/                *.test.ts + helpers/ (testDatabase.ts, testApi.ts, runSeedCode.ts)
@@ -93,7 +93,7 @@ backend/
 - **SQL — только параметризованный** (`$1, $2`). jsonb передаётся строкой `JSON.stringify(...)` с `::jsonb`: иначе `pg` превратит JS-массив в массив PostgreSQL.
 - **Ошибки подключения** переводит `describeDbError` (`ECONNREFUSED`, `ENOTFOUND`, таймаут, `28P01`, `3D000`, `42P01` → «сначала выполните npm run migrate» и др.). Строка подключения и пароль в сообщения и логи не попадают.
 - **Старт API.** `index.ts` проверяет БД (`checkDbConnection`) до `listen`; если база недоступна — лог с причиной и выход с кодом 1. На SIGTERM/SIGINT: `server.close()` + `closeIdleConnections()` → `db.close()` → выход; если дольше 10 с — принудительный выход с кодом 1. `/health` делает `select 1` с таймаутом 2 с (`pingDb`) и при недоступной БД отвечает `503`. Пул: `query_timeout` 15 с на стороне клиента (работает и через pooler Supabase).
-- **SSL** в коде не настраивается: режим задаётся параметром `sslmode` в `DATABASE_URL` (так понимает `pg`). Конкретный режим для Supabase выбирается в B10.
+- **SSL** в коде не настраивается: режим задаётся параметром `sslmode` в строке подключения. На Supabase работает `sslmode=require&uselibpqcompat=true` (шифрование без проверки сертификата); переход на `verify-full` с CA Supabase — B10.
 
 ### B1 — миграции
 - node-pg-migrate, файлы — **чистый SQL** `migrations/NNN_name.sql` с секциями `-- Up Migration` и `-- Down Migration`. Новые изменения схемы — **новым файлом** со следующим номером; применённые файлы не редактировать.
@@ -101,12 +101,16 @@ backend/
 - Миграции **не запускаются при старте API** — только отдельной командой.
 - **RLS (миграция 002):**
   - каждая таблица в `public` — с `ENABLE ROW LEVEL SECURITY` в той же миграции, где создана (`tests/security.test.ts` падает на таблице без RLS);
-  - backend, миграции и seed пока подключаются **владельцем таблиц**; владелец обходит RLS, потому что `FORCE` не включён, поэтому политик нет;
+  - миграции и seed подключаются **владельцем таблиц** (`DATABASE_URL`); API — ролью приложения (миграция 003, ниже);
   - `FORCE ROW LEVEL SECURITY` не включать без отдельного архитектурного решения;
-  - отдельная роль приложения и RLS-политики под JWT — подготовка в B2.1 (docs/PLAN.md): `db.withUserContext(userId, fn)` выставляет `app.user_id` только на транзакцию (`set_config(…, true)`); роль, права и политики — миграцией 003 после проверки Supabase. Сессионный `set_config(…, false)` и `SET` без `LOCAL` для пользовательского контекста не использовать — значение переживёт транзакцию на соединении пула;
+  - **роль приложения (миграция 003):** `codequest_app` (NOLOGIN, не владелец, без `BYPASSRLS`) + LOGIN-роль `codequest_api` для production (создаётся вручную, README). `db.withUserContext(userId | null, fn)` первым запросом транзакции ставит `role = codequest_app` и `app.user_id` через `set_config(…, true)` — только на транзакцию. Сессионный `set_config(…, false)` и `SET` без `LOCAL` не использовать — значение переживёт транзакцию на соединении пула;
+  - **все запросы API к пользовательским данным и контенту — только через `db.withUserContext`.** Прямой `db.query` к этим таблицам в тестах пройдёт (там сессия владельца), а в production под `codequest_api` упадёт или обойдёт пользовательский контекст;
+  - **права — только под текущий код:** новая таблица или новый тип запроса (B3+) — новой миграцией: `GRANT` по колонкам и политика `TO codequest_app` с `nullif(current_setting('app.user_id', true), '')::uuid`. Тест — в `tests/appRole.test.ts`;
+  - `password_hash` роль не читает; вход — через `SECURITY DEFINER`-функцию `auth_user_by_email` (EXECUTE только у `codequest_app`, у PUBLIC отозвано);
   - права ролям Supabase Data API (`anon`, `authenticated`, `service_role`) не выдавать;
   - Data API не используется, клиенты в БД не ходят;
-  - на настоящем Supabase стратегия ещё не проверена (B10).
+  - на настоящем Supabase (проект Code-Quest) проверено 2026-12-03: RLS на 14 таблицах, у ролей Data API нет прав (`42501`); у `postgres` там `BYPASSRLS`, поэтому API работает под `codequest_api` (вход через pooler проверен);
+  - `TEST_DATABASE_URL` на рабочий Supabase не направлять — тесты пересоздают схему `public`.
 - `migrate:down` защищён `scripts/migrateDownGuard.ts`, который к базе не подключается:
   - отказ при `NODE_ENV=production` или хосте `*.supabase.co|com` (значения из окружения команды, иначе из `.env`);
   - обход — только временный `ALLOW_PRODUCTION_MIGRATE_DOWN=yes` в окружении команды;
@@ -122,12 +126,13 @@ backend/
 
 ### B2 — авторизация
 - `createApi` собирает сервис и middleware сам: `createAuthService(db, auth)`, `createRequireAuth(secret, service.userExists)`, `createRateLimit(n)`. Глобальных синглтонов нет.
+- Все запросы сервиса — через `db.withUserContext`: регистрация генерирует id заранее (`randomUUID`) и вставляет строку под этим id; вход — `withUserContext(null)` + `auth_user_by_email`; `userExists`, `getMe`, `updateMe` — под id из токена.
 - `requireAuth` проверяет Bearer JWT (только HS256) **и** что пользователь существует; кладёт `req.user = { id }`. Контроллер берёт его через `getAuthUser(req)`. Причину 401 клиенту не раскрываем.
 - Регистрация: users + user_profiles + user_stats в одной транзакции; дубль email ловится по коду `23505`, а не предварительным select. Email — `trim` + lower в zod-схеме.
 - В SQL — явные списки колонок; `password_hash` не выбирается нигде, кроме login.
 - Пароль ≤ 72 байт UTF-8 (лимит bcrypt) — проверка в `schemas/auth.schema.ts`.
 - Rate limit: один экземпляр на register + login (общий счётчик), стоит до `validate`; ответ 429 — через `AppError` в общем формате, поэтому с CORS-заголовками.
-- Тесты API — `startTestApi()` из `tests/helpers/testApi.ts` (bcrypt cost 4, высокий лимит; тест лимита собирает своё приложение).
+- Тесты API — `startTestApi()` из `tests/helpers/testApi.ts` (bcrypt cost 4, высокий лимит; тест лимита собирает своё приложение). `tests/authAppRole.test.ts` доказывает, что эндпоинты работают под `codequest_app`: без одного права роли эндпоинт падает.
 
 ### B1 — CORS
 - `middlewares/cors.ts` (пакет `cors`) подключён **первым** в `createApi`, поэтому CORS-заголовки есть и у ответов с ошибками.

@@ -50,7 +50,10 @@ const envSchema = z
   .object({
     NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
     PORT: z.coerce.number().int().min(1).max(65535).default(4000),
-    DATABASE_URL: databaseUrlSchema,
+    // Строка владельца таблиц (миграции, seed). API она нужна, только если не задана APP_DATABASE_URL.
+    DATABASE_URL: databaseUrlSchema.optional(),
+    // Подключение API ролью приложения (LOGIN-роль, член codequest_app). Обязательна в production.
+    APP_DATABASE_URL: databaseUrlSchema.optional(),
     CORS_ORIGINS: corsOriginsSchema.optional(),
     // Значение секрета в сообщения об ошибках не попадает.
     JWT_SECRET: z
@@ -62,10 +65,26 @@ const envSchema = z
     if (env.NODE_ENV === "production" && env.CORS_ORIGINS === undefined) {
       ctx.addIssue({ code: "custom", path: ["CORS_ORIGINS"], message: "обязательна в production" });
     }
+    if (env.NODE_ENV === "production" && env.APP_DATABASE_URL === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["APP_DATABASE_URL"],
+        message: "обязательна в production: API подключается ролью приложения, а не владельцем таблиц",
+      });
+    } else if (env.APP_DATABASE_URL === undefined && env.DATABASE_URL === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["DATABASE_URL"],
+        message: "обязательна (строка подключения PostgreSQL), если не задана APP_DATABASE_URL",
+      });
+    }
   })
   .transform((env) => ({
     ...env,
     CORS_ORIGINS: env.CORS_ORIGINS ?? [DEV_DEFAULT_CORS_ORIGIN],
+    // Вне production без отдельной строки API идёт по строке владельца; RLS всё равно действует,
+    // потому что db.withUserContext переключает роль в codequest_app на каждую транзакцию.
+    APP_DATABASE_URL: (env.APP_DATABASE_URL ?? env.DATABASE_URL) as string,
   }));
 
 export type Env = z.infer<typeof envSchema>;
