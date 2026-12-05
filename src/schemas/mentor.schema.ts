@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { zodMessage } from "../i18n/messages";
 import { contentIdNumber } from "./params.schema";
 
 /** Код ученика — тот же лимит, что у ответа с кодом (B6). */
@@ -19,7 +20,7 @@ export const explainBodySchema = z
     code: studentCode.optional(),
   })
   .refine((body) => body.lessonId !== undefined || body.topic !== undefined || body.code !== undefined, {
-    message: "Укажите хотя бы одно поле: lessonId, topic или code",
+    message: zodMessage("explainFieldRequired"),
   });
 
 export type ExplainBody = z.infer<typeof explainBodySchema>;
@@ -36,17 +37,17 @@ export const chatBodySchema = z
       .max(CHAT_HISTORY_LIMIT)
       .default([])
       .refine((turns) => turns.every((t, i) => t.role === (i % 2 === 0 ? "user" : "assistant")), {
-        message: "История должна начинаться с user и чередовать user / assistant",
+        message: zodMessage("historyAlternate"),
       })
       .refine((turns) => turns.length === 0 || turns[turns.length - 1]!.role === "assistant", {
-        message: "Последняя реплика истории — ответ assistant: новый вопрос передаётся в message",
+        message: zodMessage("historyLastAssistant"),
       }),
     exerciseId: contentIdNumber.optional(),
     lessonId: contentIdNumber.optional(),
     code: studentCode.optional(),
   })
   .refine((body) => body.exerciseId === undefined || body.lessonId === undefined, {
-    message: "Укажите exerciseId или lessonId, не оба: урок задания определяется по нему",
+    message: zodMessage("exerciseOrLesson"),
     path: ["lessonId"],
   });
 

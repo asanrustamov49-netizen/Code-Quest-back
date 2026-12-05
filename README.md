@@ -143,11 +143,11 @@ $env:ALLOW_PRODUCTION_MIGRATE_DOWN = "yes"; npm run migrate:down; Remove-Item En
 - поля существующих курсов, модулей, уроков, заданий, достижений и проектов **перезаписываются** значениями из `seeds/` (ручные правки контента в БД теряются);
 - курс снова **публикуется** (`is_published = true`);
 - записи, которые убрали из `seeds/`, в БД **остаются** — seed ничего не удаляет;
-- пользовательские таблицы (пользователи, попытки, прогресс, XP) seed не трогает — **кроме демо-аккаунта** `demo@codequest.dev`, если задан `DEMO_USER_PASSWORD`: он создаётся (вместе с профилем и статистикой) или у него обновляется только хеш пароля, если пароль сменился; id и прогресс сохраняются. Без `DEMO_USER_PASSWORD` демо-аккаунт пропускается.
+- пользовательские таблицы (пользователи, попытки, прогресс, XP) seed не трогает — **кроме демо-аккаунта** `demo@codequest.dev`, если задан `DEMO_USER_PASSWORD`: он создаётся (вместе с профилем и статистикой) или у него обновляется только хеш пароля, если пароль сменился; id и прогресс сохраняются. Без `DEMO_USER_PASSWORD` демо-аккаунт пропускается. Так же, по `ADMIN_USER_PASSWORD`, создаётся администратор `admin@codequest.dev` (роль `admin`, миграция 012) — единственный способ получить роль.
 
 ## Переменные окружения
 
-Проверяются zod в `src/config/env.ts`; при неверном значении API и `npm run seed` не стартуют и называют переменную. `npm run seed` читает только `DATABASE_URL` и `DEMO_USER_PASSWORD` (JWT ему не нужен), `npm run migrate` — только `DATABASE_URL`.
+Проверяются zod в `src/config/env.ts`; при неверном значении API и `npm run seed` не стартуют и называют переменную. `npm run seed` читает только `DATABASE_URL`, `DEMO_USER_PASSWORD` и `ADMIN_USER_PASSWORD` (JWT ему не нужен), `npm run migrate` — только `DATABASE_URL`.
 
 | Переменная | Обязательна | По умолчанию | Назначение |
 |---|---|---|---|
@@ -159,6 +159,7 @@ $env:ALLOW_PRODUCTION_MIGRATE_DOWN = "yes"; npm run migrate:down; Remove-Item En
 | `JWT_SECRET` | да (для API) | — | секрет подписи JWT (HS256), от 32 символов. Смена секрета разлогинивает всех |
 | `JWT_EXPIRES_IN` | нет | `7d` | срок жизни токена: число + `s`/`m`/`h`/`d` (`15m`, `12h`, `7d`) |
 | `DEMO_USER_PASSWORD` | нет (только `npm run seed`) | — | пароль демо-аккаунта `demo@codequest.dev`, от 8 символов; пусто — аккаунт не создаётся |
+| `ADMIN_USER_PASSWORD` | нет (только `npm run seed`) | — | пароль администратора `admin@codequest.dev` (доступ к `/admin/*`), от 8 символов; пусто — не создаётся |
 | `TRUST_PROXY` | в production — да | `0` (вне production) | число прокси перед API (Express `trust proxy`, 0–10): IP клиента для rate limit берётся из `X-Forwarded-For`. На Render — `1`. `true` не принимается: с ним клиент подделал бы IP заголовком |
 | `GROQ_API_KEY` | нет | — | ключ Groq (бесплатный план) — первый в цепочке наставника, самый быстрый. Модель `openai/gpt-oss-120b` (`GROQ_MODEL` — заменить) |
 | `GEMINI_API_KEY` | нет | — | ключ Gemini (бесплатный тариф Google AI Studio) — второй в цепочке. Модель `gemini-3.5-flash-lite` (`GEMINI_MODEL` — заменить). **На бесплатном тарифе Google использует запросы для улучшения своих продуктов** |
@@ -204,7 +205,7 @@ $env:ALLOW_PRODUCTION_MIGRATE_DOWN = "yes"; npm run migrate:down; Remove-Item En
 
 ## Зависимости
 
-- **Runtime:** `express` 5, `zod` 4, `pg`, `cors`, `node-pg-migrate`, `jsonwebtoken`, `bcryptjs`, `express-rate-limit`, `@anthropic-ai/sdk` (B8), `helmet` (B10).
+- **Runtime:** `express` 5, `zod` 4, `pg`, `cors`, `node-pg-migrate`, `jsonwebtoken`, `bcryptjs`, `express-rate-limit`, `@anthropic-ai/sdk` (B8), `helmet` (B10), `swagger-ui-express` (Swagger UI на `/docs`).
 - **Dev:** `typescript` 7, `tsx`, `vitest`, `supertest`, `@electric-sql/pglite` + `@electric-sql/pglite-socket` (PostgreSQL для тестов), `@types/*`.
 - **`overrides`** в `package.json`: `glob ^14.0.7`, `minimatch ^11.0.10`. Это транзитивные зависимости `node-pg-migrate@9`, который сам объявляет `glob ~13.0.0`; в ветках 13.x / 10.x нет исправлений для GHSA-qxr8-q827-836c, GHSA-g3hv-75wg-m249 и GHSA-c859-jr93-m5j4. С overrides `npm audit` показывал 0 уязвимостей (до B8); тесты и миграции up/down проверены. При обновлении `node-pg-migrate` overrides нужно пересмотреть — подробности в [docs/PLAN.md](docs/PLAN.md#открытые-вопросы-backend).
 - **`npm audit` после B8:** 2 уязвимости уровня moderate — `@stablelib/ed25519@1.0.3` (GHSA-x3ff-w252-2g7j, подделка подписи Ed25519) через `@anthropic-ai/sdk` → `standardwebhooks@1.4.1`. Этот код проверяет подписи вебхуков и в API не вызывается (мы только отправляем запросы в Messages API). `npm audit fix` не запускался — решение отложено (PLAN, открытые вопросы).
@@ -260,6 +261,7 @@ DROP ROLE codequest_rls_probe;
 
 - [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md) — полное техническое задание CodeQuest: каким должен быть продукт (одинаковая копия лежит во frontend)
 - [docs/API.md](docs/API.md) — действующий контракт API для web и mobile
+- `/docs` на работающем сервере — Swagger UI, `/docs/openapi.json` — спецификация OpenAPI 3.1 (`src/docs/openapi.ts`)
 - [docs/PLAN.md](docs/PLAN.md) — план реализации backend до демо (B0–B10) и статус задач
 - [AGENTS.md](AGENTS.md) — структура, архитектурные решения и правила кода
 
@@ -272,6 +274,18 @@ DROP ROLE codequest_rls_probe;
 3. **Переменные на Render:** `NODE_ENV=production`, `APP_DATABASE_URL` (роль `codequest_api`, session pooler — у Render нет исходящего IPv6), `JWT_SECRET`, `CORS_ORIGINS` (точный домен Vercel), `TRUST_PROXY=1`, `GROQ_API_KEY`, `GEMINI_API_KEY`, `ANTHROPIC_API_KEY` (любые из них; без всех наставник работает в офлайн-режиме). `DATABASE_URL` владельца на Render **не нужна**: миграции и seed выполняются отдельно (п. 1). Если используется Pre-Deploy Command `npm run migrate`, `DATABASE_URL` понадобится и там.
 4. **Проверка:** `npm run smoke -- https://<api>.onrender.com https://<frontend>.vercel.app --require-ai` — health, CORS preflight (свой origin разрешён, чужой нет), регистрация, курс, решение кода, статистика, проекты, Arena, подсказка и чат наставника (`--require-ai` — шаг падает, если наставник отвечает не через Claude API: ключ не задан или не работает). Скрипт создаёт пользователя `smoke-<время>@codequest.dev`; удалить: `delete from users where email like 'smoke-%@codequest.dev'` (владельцем БД).
 5. Бесплатный инстанс Render засыпает после простоя — на время демо платный инстанс или внешний ping `/health` раз в 10 минут.
+
+### Передача API Flutter-разработчику
+
+Домена и ссылки Flutter пока нет — это не мешает: нативному приложению CORS не нужен (его проверяет только браузер), `CORS_ORIGINS` — только для web-домена Vercel.
+
+1. После деплоя дать ссылки `https://<api>.onrender.com/docs` (Swagger) и `.../docs/openapi.json`.
+2. Авторизация: `POST /auth/login` → `data.token` → заголовок `Authorization: Bearer <token>` (JWT, 7 дней; хранить в secure storage).
+3. Язык: заголовок `Accept-Language: ky | ru | en` в каждом запросе.
+4. Ошибки: показывать `error.message`, ветвиться по `error.code`.
+5. Бесплатный Render засыпает: первый запрос после простоя — до ~1 минуты; в приложении таймаут ≥ 60 с и экран «сервер просыпается».
+6. Тестовый аккаунт — демо-ученик (`DEMO_USER_PASSWORD`); пароль передавать лично, не в чате и не в репозитории. Пароль администратора не передавать.
+7. До этого на Supabase применить миграции 011 и 012 (`npm run migrate`, владельцем) и `npm run seed`: без них нет трёх языков и роли admin.
 
 ## Ограничения MVP
 

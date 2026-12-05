@@ -1,4 +1,8 @@
 import type { PoolClient } from "pg";
+import { trList, trText } from "../i18n/content";
+import type { Locale } from "../i18n/locale";
+import { MSG } from "../i18n/messages";
+import { validationError, zodParseOptions } from "../i18n/zod";
 import type { Db } from "../plugins/db";
 import type { Exercise, ExerciseType, PublicTestCase, SubmissionStatus, SubmitResult } from "../types/exercises";
 import { AppError } from "../utils/AppError";
@@ -12,7 +16,9 @@ import { completeLessonIfSolved, startLesson } from "./progress.service";
 export type ExercisesService = ReturnType<typeof createExercisesService>;
 
 /** Колонки для клиента. `answer` здесь нет намеренно: он читается только в submit. */
-export const EXERCISE_COLUMNS = "e.id, e.lesson_id, e.slug, e.type, e.position, e.xp_reward, e.prompt, e.starter_code, e.options, e.tests";
+/** `translations` нужен для условия, вариантов и имён тестов; из него берутся только эти поля. */
+export const EXERCISE_COLUMNS =
+  "e.id, e.lesson_id, e.slug, e.type, e.position, e.xp_reward, e.prompt, e.starter_code, e.options, e.tests, e.translations";
 
 export type ExerciseRow = {
   id: number;
@@ -26,14 +32,17 @@ export type ExerciseRow = {
   starter_code: string | null;
   options: { choices?: unknown } | null;
   tests: { name: string; call: string; expected: unknown; hidden?: boolean }[] | null;
+  translations: unknown;
 };
 
-/** Белый список полей: из `options` — только `choices`, из `tests` — только открытые. */
-export function toExercise(row: ExerciseRow): Exercise {
-  const choices = Array.isArray(row.options?.choices) ? (row.options.choices as string[]) : null;
-  const tests: PublicTestCase[] | null = row.tests
-    ? row.tests.filter((t) => !t.hidden).map((t) => ({ name: t.name, call: t.call, expected: t.expected }))
-    : null;
+/**
+ * Белый список полей: из `options` — только `choices`, из `tests` — только открытые, из `translations` —
+ * только условие, варианты и имена тестов (подсказки и разбор Arena там тоже лежат — их здесь нет).
+ */
+export function toExercise(row: ExerciseRow, locale: Locale): Exercise {
+  const ruChoices = Array.isArray(row.options?.choices) ? (row.options.choices as string[]) : null;
+  const choices = ruChoices ? trList(row.translations, locale, "choices", ruChoices) : null;
+  const tests: PublicTestCase[] | null = row.tests ? publicTests(row.tests, row.translations, locale) : null;
   return {
     id: row.id,
     lessonId: row.lesson_id,
@@ -41,11 +50,31 @@ export function toExercise(row: ExerciseRow): Exercise {
     type: row.type,
     position: row.position,
     xpReward: row.xp_reward,
-    prompt: row.prompt,
+    prompt: trText(row.translations, locale, "prompt", row.prompt),
     starterCode: row.starter_code,
     choices,
     tests,
   };
+}
+
+/** Открытые тесты с именами на языке запроса (имена сопоставляются по номеру среди всех тестов). */
+export function publicTests(
+  tests: readonly { name: string; call: string; expected: unknown; hidden?: boolean }[],
+  translations: unknown,
+  locale: Locale,
+): PublicTestCase[] {
+  const names = testNames(tests, translations, locale);
+  return tests.flatMap((t, i) => (t.hidden ? [] : [{ name: names[i]!, call: t.call, expected: t.expected }]));
+}
+
+/** Имена всех тестов (включая скрытые) на языке запроса — по номеру теста. */
+export function testNames(tests: readonly { name: string }[], translations: unknown, locale: Locale): string[] {
+  return trList(
+    translations,
+    locale,
+    "tests",
+    tests.map((t) => t.name),
+  );
 }
 
 /** 404 / 403 по доступу к уроку задания. Задача Arena без урока (`lessonId = null`) открыта всем. */
@@ -54,20 +83,12 @@ export async function assertLessonOpen(client: PoolClient, userId: string, lesso
   const access = await getLessonAccess(client, userId, lessonId);
   if (!access) throw notFound();
   if (access.status === "locked") {
-    throw new AppError(403, "LESSON_LOCKED", "Урок пока закрыт: сначала пройдите предыдущий");
+    throw new AppError(403, "LESSON_LOCKED", MSG.lessonLocked);
   }
 }
 
 function notFound(): AppError {
-  return new AppError(404, "NOT_FOUND", "Задание не найдено");
-}
-
-function validationError(issues: readonly { path: readonly PropertyKey[]; message: string }[]): AppError {
-  const details = issues.map((issue) => ({
-    path: ["body", "answer", ...issue.path].map(String).join("."),
-    message: issue.message,
-  }));
-  return new AppError(400, "VALIDATION_ERROR", "Некорректные данные запроса", details);
+  return new AppError(404, "NOT_FOUND", MSG.exerciseNotFound);
 }
 
 /** Прогон кода в песочнице (задания и проекты): переполненная очередь → `503 SANDBOX_BUSY`. */
@@ -76,7 +97,7 @@ export async function runInSandbox(sandbox: Sandbox, code: string, tests: TestCa
     return await sandbox.runTests(code, tests);
   } catch (error) {
     if (error instanceof SandboxBusyError) {
-      throw new AppError(503, "SANDBOX_BUSY", "Сейчас проверяется много решений. Попробуйте через несколько секунд.");
+      throw new AppError(503, "SANDBOX_BUSY", MSG.sandboxBusy);
     }
     throw error;
   }
@@ -93,13 +114,13 @@ type CheckedAnswer = {
 };
 
 export function createExercisesService(db: Db, sandbox: Sandbox, clock: Clock) {
-  async function getExercise(userId: string, exerciseId: number): Promise<Exercise> {
+  async function getExercise(userId: string, exerciseId: number, locale: Locale): Promise<Exercise> {
     return db.withUserContext(userId, async (client) => {
       const { rows } = await client.query<ExerciseRow>(`select ${EXERCISE_COLUMNS} from exercises e where e.id = $1`, [exerciseId]);
       const row = rows[0];
       if (!row) throw notFound();
       await assertLessonOpen(client, userId, row.lesson_id);
-      return toExercise(row);
+      return toExercise(row, locale);
     });
   }
 
@@ -108,7 +129,7 @@ export function createExercisesService(db: Db, sandbox: Sandbox, clock: Clock) {
    * **вне транзакции**, чтобы зависший запуск не держал соединение пула; (3) запись попытки и
    * завершение урока (B5) и начисление XP / серии / достижений (B7) — транзакция.
    */
-  async function submit(userId: string, exerciseId: number, answer: Record<string, unknown>): Promise<SubmitResult> {
+  async function submit(userId: string, exerciseId: number, answer: Record<string, unknown>, locale: Locale): Promise<SubmitResult> {
     const exercise = await db.withUserContext(userId, async (client) => {
       const { rows } = await client.query<{
         lesson_id: number | null;
@@ -117,8 +138,9 @@ export function createExercisesService(db: Db, sandbox: Sandbox, clock: Clock) {
         tests: TestCase[] | null;
         xp_reward: number;
         lesson_xp_reward: number | null;
+        translations: unknown;
       }>(
-        `select e.lesson_id, e.type, e.answer, e.tests, e.xp_reward, l.xp_reward as lesson_xp_reward
+        `select e.lesson_id, e.type, e.answer, e.tests, e.xp_reward, e.translations, l.xp_reward as lesson_xp_reward
            from exercises e left join lessons l on l.id = e.lesson_id
           where e.id = $1`,
         [exerciseId],
@@ -131,20 +153,22 @@ export function createExercisesService(db: Db, sandbox: Sandbox, clock: Clock) {
 
     let checked: CheckedAnswer;
     if (isCheckableType(exercise.type)) {
-      const parsed = answerSchemaFor(exercise.type).safeParse(answer);
-      if (!parsed.success) throw validationError(parsed.error.issues);
-      const result = checkAnswer(exercise.type, exercise.answer, parsed.data);
+      const parsed = answerSchemaFor(exercise.type).safeParse(answer, zodParseOptions(locale));
+      if (!parsed.success) throw validationError(["body", "answer"], parsed.error.issues, locale);
+      const result = checkAnswer(exercise.type, exercise.answer, parsed.data, locale);
       checked = { status: result.passed ? "passed" : "failed", feedback: result.feedback, answer: parsed.data };
     } else {
-      const parsed = codeAnswerSchema.safeParse(answer);
-      if (!parsed.success) throw validationError(parsed.error.issues);
-      const run = await runInSandbox(sandbox, parsed.data.code, exercise.tests ?? []);
+      const parsed = codeAnswerSchema.safeParse(answer, zodParseOptions(locale));
+      if (!parsed.success) throw validationError(["body", "answer"], parsed.error.issues, locale);
+      const tests = exercise.tests ?? [];
+      // Песочница и submissions.result — с исходными тестами; язык — только в ответе клиенту.
+      const run = await runInSandbox(sandbox, parsed.data.code, tests);
       checked = {
         status: run.status,
-        feedback: codeFeedback(run),
+        feedback: codeFeedback(run, locale),
         answer: parsed.data,
         result: run,
-        tests: toPublicTests(run),
+        tests: toPublicTests(run, locale, testNames(tests, exercise.translations, locale)),
         output: run.output,
       };
     }
@@ -165,6 +189,7 @@ export function createExercisesService(db: Db, sandbox: Sandbox, clock: Clock) {
         exercise: { id: exerciseId, xpReward: exercise.xp_reward },
         ...(completed && lessonId !== null ? { lesson: { id: lessonId, xpReward: exercise.lesson_xp_reward ?? 0 } } : {}),
         activity: true,
+        locale,
       });
       return { lessonCompleted: completed, reward };
     });

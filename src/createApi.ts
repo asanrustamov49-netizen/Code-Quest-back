@@ -2,7 +2,9 @@ import "./config/zod";
 import express, { type Express } from "express";
 import helmet from "helmet";
 import type { JwtExpiresIn } from "./config/env";
+import { MSG } from "./i18n/messages";
 import { createCors } from "./middlewares/cors";
+import { localeMiddleware } from "./middlewares/locale";
 import { errorHandler } from "./middlewares/errorHandler";
 import { createRequireAuth, getAuthUser } from "./middlewares/auth";
 import { notFound } from "./middlewares/notFound";
@@ -10,9 +12,11 @@ import { createRateLimit } from "./middlewares/rateLimit";
 import type { AiClient } from "./plugins/ai";
 import type { Db } from "./plugins/db";
 import { createSandbox, type Sandbox } from "./plugins/sandbox";
+import { createAdminRouter } from "./routes/admin.routes";
 import { createAchievementsRouter, createStatsRouter } from "./routes/stats.routes";
 import { createArenaRouter } from "./routes/arena.routes";
 import { createAuthRouter } from "./routes/auth.routes";
+import { createDocsRouter } from "./routes/docs.routes";
 import { createCoursesRouter } from "./routes/courses.routes";
 import { createExercisesRouter } from "./routes/exercises.routes";
 import { createHealthRouter } from "./routes/health.routes";
@@ -20,6 +24,7 @@ import { createLessonsRouter } from "./routes/lessons.routes";
 import { createMentorRouter } from "./routes/mentor.routes";
 import { createProgressRouter } from "./routes/progress.routes";
 import { createProjectsRouter } from "./routes/projects.routes";
+import { createAdminService } from "./services/admin.service";
 import { createArenaService } from "./services/arena.service";
 import { createAuthService } from "./services/auth.service";
 import { createCoursesService } from "./services/courses.service";
@@ -79,8 +84,11 @@ export function createApi(config: ApiConfig): Express {
   app.use(createCors(config.corsOrigins));
   // Заголовки безопасности (nosniff, HSTS, запрет фреймов и т. п.) — на всех ответах, включая ошибки.
   app.use(helmet());
+  // Язык ответа (Accept-Language) — до express.json и rate limit: их ошибки тоже переводятся.
+  app.use(localeMiddleware);
   app.use(express.json({ limit: "100kb" }));
 
+  app.use("/docs", createDocsRouter());
   app.use("/health", createHealthRouter(config.db, config.healthDbTimeoutMs ?? 2000));
 
   const clock: Clock = config.now ?? (() => new Date());
@@ -108,6 +116,7 @@ export function createApi(config: ApiConfig): Express {
   app.use("/progress", createProgressRouter({ service: createProgressService(config.db, clock), requireAuth }));
   app.use("/stats", createStatsRouter({ service: createGamificationService(config.db, clock), requireAuth }));
   app.use("/achievements", createAchievementsRouter({ service: createAchievementsService(config.db), requireAuth }));
+  app.use("/admin", createAdminRouter({ service: createAdminService(config.db), requireAuth }));
   app.use(
     "/mentor",
     createMentorRouter({
@@ -115,7 +124,7 @@ export function createApi(config: ApiConfig): Express {
       requireAuth,
       limit: createRateLimit(config.rateLimit?.mentorPerMinute ?? 20, {
         key: (req) => `user:${getAuthUser(req).id}`,
-        message: "Слишком много запросов к AI-наставнику. Повторите через минуту",
+        message: MSG.mentorRateLimited,
       }),
     }),
   );

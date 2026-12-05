@@ -5,7 +5,7 @@ CodeQuest — игровая платформа для изучения прог
 
 Это **отдельный репозиторий backend**. Frontend (Next.js, Vercel) и mobile (Flutter) живут в своих репозиториях и общаются с API только по REST. Контракт для них — [docs/API.md](docs/API.md): любое изменение эндпоинта сначала фиксируется там.
 
-**Выполнено:** B0 (каркас), B1 (БД, миграции, seed, CORS), исправления по аудиту B1 (B1.1, B1.2), B2 (авторизация) и B2.1 (роль приложения `codequest_app` и RLS-политики, миграция 003; применено на Supabase), B3 (курсы и карта прогресса, миграция 004), B4 (уроки и задания без кода, миграция 005), B5 (прогресс, миграция 006), B6 (песочница для кода, миграция 007), B7 (XP, уровни, серия, достижения, миграция 008), B8 (AI-наставник, миграция 009), B9 (мини-проекты и Code Arena, миграция 010), код B10 (helmet, `TRUST_PROXY`, `engines`, smoke-скрипт, `render.yaml`), после B10 — `solved` в уроке, чат и офлайн-режим наставника. На Supabase применены 001–010 и seed. Осталось — сервис на Render и ключ Claude API.
+**Выполнено:** B0 (каркас), B1 (БД, миграции, seed, CORS), исправления по аудиту B1 (B1.1, B1.2), B2 (авторизация) и B2.1 (роль приложения `codequest_app` и RLS-политики, миграция 003; применено на Supabase), B3 (курсы и карта прогресса, миграция 004), B4 (уроки и задания без кода, миграция 005), B5 (прогресс, миграция 006), B6 (песочница для кода, миграция 007), B7 (XP, уровни, серия, достижения, миграция 008), B8 (AI-наставник, миграция 009), B9 (мини-проекты и Code Arena, миграция 010), код B10 (helmet, `TRUST_PROXY`, `engines`, smoke-скрипт, `render.yaml`), после B10 — `solved` в уроке, чат и офлайн-режим наставника, B11 (три языка ky/ru/en, миграция 011; на Supabase не применена), MVP админки (роль admin, `/admin/*`, миграция 012; на Supabase не применена). На Supabase применены 001–010 и seed. Осталось — сервис на Render и ключ Claude API.
 
 Полное техническое задание продукта — [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md).
 
@@ -15,7 +15,8 @@ CodeQuest — игровая платформа для изучения прог
 - `docs/PROJECT_SPEC.md` — одинаковая копия в backend и frontend. Менять только вместе, в обоих репозиториях.
 
 ## Язык
-Общение, документация, сообщения об ошибках для пользователя — на русском. Идентификаторы в коде — на английском.
+Общение и документация — на русском. Идентификаторы в коде — на английском.
+Ответы API — на языке запроса (`ky`, `ru`, `en`; B11): новое сообщение для пользователя пишется сразу на трёх языках в `src/i18n/messages.ts`, новый текст контента — в seed-файле (русский) и в `seeds/i18n/{ky,en}/`.
 
 ## Стек
 
@@ -38,6 +39,7 @@ CodeQuest — игровая платформа для изучения прог
 | express-rate-limit | 8.7 | лимит на `/auth/register` + `/auth/login` и `/mentor/*` (`middlewares/rateLimit.ts`) |
 | @anthropic-ai/sdk | 1.16 | Claude API для AI-наставника (`plugins/ai.ts`) |
 | helmet | 8.3 | заголовки безопасности (`createApi.ts`) |
+| swagger-ui-express | 5.0 | Swagger UI на `/docs` (`routes/docs.routes.ts`) |
 
 Деплой — Render, БД — PostgreSQL на Supabase (только как хостинг БД).
 
@@ -50,17 +52,19 @@ backend/
 ├── src/
 │   ├── index.ts          env → пул БД → проверка БД → createApi → listen; SIGTERM/SIGINT
 │   ├── createApi.ts      createApi({ corsOrigins, db, auth, … }) — сборка приложения без listen (импортируют тесты)
-│   ├── config/           env.ts, zod.ts (русская локаль zod)
-│   ├── routes/           health.routes.ts, auth.routes.ts, courses.routes.ts, lessons.routes.ts, exercises.routes.ts, progress.routes.ts, stats.routes.ts (/stats, /achievements), mentor.routes.ts, projects.routes.ts, arena.routes.ts
-│   ├── middlewares/      cors.ts, errorHandler.ts, notFound.ts, validate.ts, auth.ts (requireAuth), rateLimit.ts
-│   ├── controllers/      health.controller.ts, auth.controller.ts, courses.controller.ts, lessons.controller.ts, exercises.controller.ts, progress.controller.ts, stats.controller.ts, mentor.controller.ts, projects.controller.ts, arena.controller.ts
-│   ├── schemas/          params.schema.ts (idParamsSchema), auth.schema.ts, courses.schema.ts, exercises.schema.ts, progress.schema.ts, mentor.schema.ts, projects.schema.ts
-│   ├── types/            auth.ts, courses.ts, exercises.ts, progress.ts, gamification.ts, mentor.ts, projects.ts, express.d.ts (req.user)
-│   ├── services/         auth.service.ts, courses.service.ts, lessons.service.ts, exercises.service.ts, progress.service.ts, gamification.service.ts, achievements.service.ts, mentor.service.ts + mentor.prompts.ts (промпты, заранее написанные подсказки) + mentor.offline.ts (офлайн-режим) + mentor.guard.ts (ответ AI не раскрывает решение), projects.service.ts, arena.service.ts, checkers/ (проверка ответов без кода)
+│   ├── config/           env.ts, zod.ts (русская локаль zod по умолчанию)
+│   ├── i18n/             locale.ts (языки, разбор Accept-Language), messages.ts (сообщения ошибок на трёх языках), zod.ts (локали zod, своя кыргызская; validationError), content.ts (trText / trList по колонке translations)
+│   ├── routes/           health.routes.ts, auth.routes.ts, courses.routes.ts, lessons.routes.ts, exercises.routes.ts, progress.routes.ts, stats.routes.ts (/stats, /achievements), mentor.routes.ts, projects.routes.ts, arena.routes.ts, admin.routes.ts, docs.routes.ts (/docs — Swagger UI, /docs/openapi.json)
+│   ├── docs/             openapi.ts — спецификация OpenAPI 3.1 (зеркало docs/API.md; новый эндпоинт — и сюда)
+│   ├── middlewares/      cors.ts, locale.ts (req.locale, Content-Language), errorHandler.ts, notFound.ts, validate.ts, auth.ts (requireAuth), rateLimit.ts
+│   ├── controllers/      health.controller.ts, auth.controller.ts, courses.controller.ts, lessons.controller.ts, exercises.controller.ts, progress.controller.ts, stats.controller.ts, mentor.controller.ts, projects.controller.ts, arena.controller.ts, admin.controller.ts
+│   ├── schemas/          params.schema.ts (idParamsSchema), auth.schema.ts, courses.schema.ts, exercises.schema.ts, progress.schema.ts, mentor.schema.ts, projects.schema.ts, admin.schema.ts
+│   ├── types/            auth.ts, courses.ts, exercises.ts, progress.ts, gamification.ts, mentor.ts, projects.ts, admin.ts, express.d.ts (req.user)
+│   ├── services/         auth.service.ts, courses.service.ts, lessons.service.ts, exercises.service.ts, progress.service.ts, gamification.service.ts, achievements.service.ts, mentor.service.ts + mentor.prompts.ts (промпты, заранее написанные подсказки) + mentor.offline.ts (офлайн-режим) + mentor.guard.ts (ответ AI не раскрывает решение), projects.service.ts, arena.service.ts, admin.service.ts, checkers/ (проверка ответов без кода)
 │   ├── plugins/          db.ts, logger.ts, jwt.ts, password.ts, sandbox/ (index.ts — fork и очередь, runner.ts — дочерний процесс), ai.ts (Claude API)
 │   └── utils/            AppError.ts
-├── migrations/           001_init.sql, 002_security_indexes.sql, 003_app_role_rls.sql, 004_courses_progress_read.sql, 005_submissions_insert.sql, 006_progress_write.sql, 007_submissions_result.sql, 008_gamification.sql, 009_hint_usage_insert.sql, 010_projects_arena.sql — SQL-миграции node-pg-migrate
-├── seeds/                index.ts (CLI), seedDatabase.ts, demo-user.ts, course-js.ts, hints.ts (подсказки без AI), arena.ts (задачи Code Arena), achievements.ts, projects.ts, types.ts
+├── migrations/           001_init.sql, 002_security_indexes.sql, 003_app_role_rls.sql, 004_courses_progress_read.sql, 005_submissions_insert.sql, 006_progress_write.sql, 007_submissions_result.sql, 008_gamification.sql, 009_hint_usage_insert.sql, 010_projects_arena.sql, 011_i18n.sql, 012_admin_role.sql — SQL-миграции node-pg-migrate
+├── seeds/                index.ts (CLI), seedDatabase.ts, demo-user.ts, course-js.ts, hints.ts (подсказки без AI), arena.ts (задачи Code Arena), achievements.ts, projects.ts, types.ts, i18n/ (переводы ky и en, translationsFor)
 ├── scripts/              migrateDownGuard.ts, smoke.ts (`npm run smoke -- <url>`) — служебные CLI (не код API, в dist не попадают)
 ├── tests/                *.test.ts + helpers/ (testDatabase.ts, testApi.ts, runSeedCode.ts)
 ├── docs/                 PLAN.md, API.md
@@ -204,6 +208,19 @@ backend/
 - **`trust proxy` — только числом хопов** (`ApiConfig.trustProxy`, env `TRUST_PROXY`, обязательна в production). `true` запрещён: клиент подделал бы IP через `X-Forwarded-For` и обошёл rate limit. По умолчанию 0 — заголовок игнорируется.
 - `engines.node >= 22.18.0`: с этой версии Node 22 исполняет `.ts` без флага (нужно песочнице в dev/тестах). На 22.13 тесты песочницы падают (проверено в Docker). Проверено на Windows (25.2) и Linux (Docker, 22.23.5).
 - `scripts/smoke.ts` — `runSmoke(url, origin?)` по HTTP; тест `tests/smoke.test.ts` гоняет его против настоящего сервера на засеянной PGlite.
+
+### B11 — три языка (ky, ru, en)
+- Контракт — docs/API.md, «Язык ответов». Язык — только `Accept-Language` (`localeMiddleware` сразу после helmet → `req.locale`, в сервисы — параметром `locale`); `profile.locale` его не меняет. Запасной язык — `ru` по каждому полю.
+- **Ошибки:** `AppError(status, code, message: Localized)`; `errorHandler` выбирает язык. В zod-схемах свои сообщения — `zodMessage("key")` (ключ из `ZOD_MESSAGES`), текст подставляет `validate`. Кыргызской локали в zod нет — своя в `src/i18n/zod.ts`.
+- **Контент:** колонка `translations jsonb` (миграция 011) — `{ ky: {...}, en: {...} }`; русский остаётся в основных колонках. Списки (`choices`, `hints`, `checklist`, имена `tests`) — той же длины и в том же порядке: иначе `trList` отдаёт русский. Из `translations` клиенту уходят только известные поля.
+- **Тесты кода:** имена переводятся по номеру только в ответе (`testNames`, `toPublicTests(…, names)`); песочница и `submissions.result` получают исходные.
+- **Наставник:** `LANGUAGE_RULES[locale]` в системном промпте, офлайн-тексты и `disclaimer` — на трёх языках.
+- Новый контент в seed без переводов ky и en не пройдёт `tests/i18nContent.test.ts`.
+
+### Админка (MVP, миграция 012)
+- Контракт — docs/API.md, «Админка». Роли две: `student` (по умолчанию) и `admin` в `users.role`. У `codequest_app` есть только `SELECT (role)` — роль не задать при регистрации и не сменить через API; администратора создаёт seed (`seedAdminUser`, `ADMIN_USER_PASSWORD`).
+- Проверка роли — два уровня: `assertAdmin` (`is_app_admin()`) в начале каждой транзакции `admin.service.ts` и сами SECURITY DEFINER-функции `admin_overview`, `admin_list_users`, `admin_set_course_published` (без роли — `42501`, сервис превращает в `403 FORBIDDEN`). Чужие строки `users`/`user_stats` и запись в `courses` — только через эти функции, RLS не ослабляется.
+- Статус курса — существующая `courses.is_published`: черновики отсекает `courses.service` (B3), админу они видны (`content_read`).
 
 ### B1 — CORS
 - `middlewares/cors.ts` (пакет `cors`) подключён **первым** в `createApi`, поэтому CORS-заголовки есть и у ответов с ошибками.

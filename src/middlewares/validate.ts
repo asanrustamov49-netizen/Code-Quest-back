@@ -1,6 +1,7 @@
 import type { Request, RequestHandler } from "express";
 import type { ZodType } from "zod";
-import { AppError } from "../utils/AppError";
+import { validationError, zodParseOptions } from "../i18n/zod";
+import { getLocale } from "./locale";
 
 type RequestSchemas = {
   params?: ZodType;
@@ -8,26 +9,25 @@ type RequestSchemas = {
   body?: ZodType;
 };
 
-type ValidationIssue = { path: string; message: string };
-
 const PARTS = ["params", "query", "body"] as const;
 
 /**
  * Проверяет params/query/body по zod-схемам и подменяет их разобранными значениями.
- * При ошибке — 400 VALIDATION_ERROR со списком `{ path, message }`.
+ * При ошибке — 400 VALIDATION_ERROR со списком `{ path, message }` на языке запроса.
  */
 export function validate(schemas: RequestSchemas): RequestHandler {
   return (req, _res, next) => {
-    const issues: ValidationIssue[] = [];
+    const locale = getLocale(req);
+    const issues: { path: readonly PropertyKey[]; message: string }[] = [];
 
     for (const part of PARTS) {
       const schema = schemas[part];
       if (!schema) continue;
 
-      const result = schema.safeParse(req[part]);
+      const result = schema.safeParse(req[part], zodParseOptions(locale));
       if (!result.success) {
         for (const issue of result.error.issues) {
-          issues.push({ path: [part, ...issue.path].map(String).join("."), message: issue.message });
+          issues.push({ path: [part, ...issue.path], message: issue.message });
         }
         continue;
       }
@@ -36,7 +36,7 @@ export function validate(schemas: RequestSchemas): RequestHandler {
     }
 
     if (issues.length > 0) {
-      throw new AppError(400, "VALIDATION_ERROR", "Некорректные данные запроса", issues);
+      throw validationError([], issues, locale);
     }
 
     next();

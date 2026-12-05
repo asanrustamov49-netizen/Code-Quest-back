@@ -1,10 +1,13 @@
 import type { PoolClient } from "pg";
+import { trList, trText } from "../i18n/content";
+import { pick, type Locale } from "../i18n/locale";
+import { checklistLength, MSG } from "../i18n/messages";
 import type { Db } from "../plugins/db";
 import type { Sandbox, TestCase } from "../plugins/sandbox";
 import type { Project, ProjectCompleteResult, ProjectDetail, ProjectStatus } from "../types/projects";
 import { AppError } from "../utils/AppError";
 import { codeFeedback, toPublicTests } from "./checkers/code";
-import { runInSandbox } from "./exercises.service";
+import { publicTests, runInSandbox, testNames } from "./exercises.service";
 import { applyReward, type Clock } from "./gamification.service";
 
 export type ProjectsService = ReturnType<typeof createProjectsService>;
@@ -19,6 +22,8 @@ type ProjectRow = {
   position: number;
   required_module_id: number | null;
   module_title: string | null;
+  module_translations: unknown;
+  translations: unknown;
   /** Все уроки модуля пройдены (или модуля нет). */
   module_done: boolean;
   user_status: "in_progress" | "completed" | null;
@@ -39,7 +44,7 @@ type ProjectDetailRow = ProjectRow & {
  */
 const PROJECT_SELECT = `
   select p.id, p.slug, p.title, p.description, p.level, p.xp_reward, p.position, p.required_module_id,
-         m.title as module_title,
+         p.translations, m.title as module_title, m.translations as module_translations,
          (p.required_module_id is null or not exists (
             select 1 from lessons l
              where l.module_id = p.required_module_id
@@ -60,16 +65,19 @@ function projectStatus(row: ProjectRow): ProjectStatus {
   return row.user_status === "in_progress" ? "in_progress" : "available";
 }
 
-function toProject(row: ProjectRow): Project {
+function toProject(row: ProjectRow, locale: Locale): Project {
   return {
     id: row.id,
     slug: row.slug,
-    title: row.title,
-    description: row.description,
+    title: trText(row.translations, locale, "title", row.title),
+    description: trText(row.translations, locale, "description", row.description),
     level: row.level,
     xpReward: row.xp_reward,
     position: row.position,
-    requiredModule: row.required_module_id === null ? null : { id: row.required_module_id, title: row.module_title ?? "" },
+    requiredModule:
+      row.required_module_id === null
+        ? null
+        : { id: row.required_module_id, title: trText(row.module_translations, locale, "title", row.module_title ?? "") },
     status: projectStatus(row),
     completedAt: row.completed_at === null ? null : row.completed_at.toISOString(),
   };
@@ -84,22 +92,24 @@ function checklistDone(state: unknown, index: number): boolean {
   return Array.isArray(state) && state[index] === true;
 }
 
-function toProjectDetail(row: ProjectDetailRow): ProjectDetail {
+function toProjectDetail(row: ProjectDetailRow, locale: Locale): ProjectDetail {
+  // Пункты сопоставляются с отметками по номеру: перевод принимается, только если пунктов столько же.
+  const checklist = trList(row.translations, locale, "checklist", checklistItems(row.checklist));
   return {
-    ...toProject(row),
-    checklist: checklistItems(row.checklist).map((text, index) => ({ text, done: checklistDone(row.checklist_state, index) })),
+    ...toProject(row, locale),
+    checklist: checklist.map((text, index) => ({ text, done: checklistDone(row.checklist_state, index) })),
     starterCode: row.starter_code,
-    tests: (row.tests ?? []).filter((t) => !t.hidden).map((t) => ({ name: t.name, call: t.call, expected: t.expected })),
+    tests: publicTests(row.tests ?? [], row.translations, locale),
     submittedCode: row.submitted_code,
   };
 }
 
 function notFound(): AppError {
-  return new AppError(404, "NOT_FOUND", "Проект не найден");
+  return new AppError(404, "NOT_FOUND", MSG.projectNotFound);
 }
 
 function locked(): AppError {
-  return new AppError(403, "PROJECT_LOCKED", "Проект пока закрыт: сначала пройдите все уроки модуля");
+  return new AppError(403, "PROJECT_LOCKED", MSG.projectLocked);
 }
 
 async function loadDetail(client: PoolClient, userId: string, projectId: number): Promise<ProjectDetailRow> {
@@ -125,25 +135,25 @@ async function ensureStarted(client: PoolClient, userId: string, projectId: numb
 }
 
 export function createProjectsService(db: Db, sandbox: Sandbox, clock: Clock) {
-  async function listProjects(userId: string): Promise<Project[]> {
+  async function listProjects(userId: string, locale: Locale): Promise<Project[]> {
     return db.withUserContext(userId, async (client) => {
       const { rows } = await client.query<ProjectRow>(`${PROJECT_SELECT} ${PROJECT_FROM} order by p.position, p.id`, [userId]);
-      return rows.map(toProject);
+      return rows.map((row) => toProject(row, locale));
     });
   }
 
-  async function getProject(userId: string, projectId: number): Promise<ProjectDetail> {
-    return db.withUserContext(userId, async (client) => toProjectDetail(await loadDetail(client, userId, projectId)));
+  async function getProject(userId: string, projectId: number, locale: Locale): Promise<ProjectDetail> {
+    return db.withUserContext(userId, async (client) => toProjectDetail(await loadDetail(client, userId, projectId), locale));
   }
 
-  async function updateChecklist(userId: string, projectId: number, done: boolean[]): Promise<ProjectDetail> {
+  async function updateChecklist(userId: string, projectId: number, done: boolean[], locale: Locale): Promise<ProjectDetail> {
     return db.withUserContext(userId, async (client) => {
       const row = await loadDetail(client, userId, projectId);
       if (projectStatus(row) === "locked") throw locked();
       const items = checklistItems(row.checklist).length;
       if (done.length !== items) {
-        throw new AppError(400, "VALIDATION_ERROR", "Некорректные данные запроса", [
-          { path: "body.done", message: `Ожидается отметка для каждого пункта чек-листа: ${items}` },
+        throw new AppError(400, "VALIDATION_ERROR", MSG.validation, [
+          { path: "body.done", message: pick(checklistLength(items), locale) },
         ]);
       }
 
@@ -153,7 +163,7 @@ export function createProjectsService(db: Db, sandbox: Sandbox, clock: Clock) {
         projectId,
         JSON.stringify(done),
       ]);
-      return toProjectDetail(await loadDetail(client, userId, projectId));
+      return toProjectDetail(await loadDetail(client, userId, projectId), locale);
     });
   }
 
@@ -162,7 +172,7 @@ export function createProjectsService(db: Db, sandbox: Sandbox, clock: Clock) {
    * (3) запись сдачи и начисление — транзакция. Строка `user_projects` блокируется (`FOR UPDATE`)
    * до `user_stats` в applyReward — порядок блокировок тот же, что у уроков.
    */
-  async function complete(userId: string, projectId: number, code: string): Promise<ProjectCompleteResult> {
+  async function complete(userId: string, projectId: number, code: string, locale: Locale): Promise<ProjectCompleteResult> {
     const project = await db.withUserContext(userId, async (client) => {
       const row = await loadDetail(client, userId, projectId);
       if (projectStatus(row) === "locked") throw locked();
@@ -191,6 +201,7 @@ export function createProjectsService(db: Db, sandbox: Sandbox, clock: Clock) {
         const reward = await applyReward(client, userId, now, {
           project: { id: projectId, xpReward: project.xp_reward },
           activity: true,
+          locale,
         });
         return { projectCompleted: !wasCompleted, reward };
       }
@@ -205,8 +216,8 @@ export function createProjectsService(db: Db, sandbox: Sandbox, clock: Clock) {
     return {
       status: run.status,
       passed,
-      feedback: codeFeedback(run),
-      tests: toPublicTests(run),
+      feedback: codeFeedback(run, locale),
+      tests: toPublicTests(run, locale, testNames(project.tests ?? [], project.translations, locale)),
       output: run.output,
       projectCompleted,
       ...reward,

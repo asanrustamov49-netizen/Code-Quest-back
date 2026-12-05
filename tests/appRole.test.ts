@@ -340,8 +340,8 @@ describe("политики под ролью приложения (db.withUserCo
         await client.query("insert into submissions (user_id, exercise_id, answer, status) values ($1, 1, '{}', 'passed')", [USER_A]);
         await completeLessonIfSolved(client, USER_A, 1);
         const now = new Date("2026-12-03T06:00:00Z");
-        const reward = await applyReward(client, USER_A, now, { exercise: { id: 1, xpReward: 5 }, lesson: { id: 1, xpReward: 10 }, activity: true });
-        const again = await applyReward(client, USER_A, now, { exercise: { id: 1, xpReward: 5 }, activity: true });
+        const reward = await applyReward(client, USER_A, now, { exercise: { id: 1, xpReward: 5 }, lesson: { id: 1, xpReward: 10 }, activity: true, locale: "ru" });
+        const again = await applyReward(client, USER_A, now, { exercise: { id: 1, xpReward: 5 }, activity: true, locale: "ru" });
         const foreignStats = await client.query("update user_stats set xp = 999 where user_id = $1", [USER_B]);
         const visibleHints = await client.query("select user_id from hint_usage");
         return { reward, again, foreignStats: foreignStats.rowCount, visibleHints: visibleHints.rowCount };
@@ -430,9 +430,36 @@ describe("политики под ролью приложения (db.withUserCo
   });
 });
 
-describe("откат миграций 010–003", () => {
-  it("down 010: права на user_projects, submitted_code и задачи без урока убираются", async () => {
+describe("откат миграций 012–003", () => {
+  it("down 012: роль, админ-функции и право на users.role убираются", async () => {
     await migrate(testDb.url, "down", 1);
+    try {
+      const column = await db.query("select 1 from information_schema.columns where table_name = 'users' and column_name = 'role'");
+      const fns = await db.query("select 1 from pg_proc where proname in ('is_app_admin', 'admin_overview', 'admin_list_users', 'admin_set_course_published')");
+
+      expect([column.rowCount, fns.rowCount]).toEqual([0, 0]);
+      expect(await privilege(`has_column_privilege('${APP_DB_ROLE}', 'user_profiles', 'locale', 'UPDATE')`)).toBe(true);
+    } finally {
+      await migrate(testDb.url, "up");
+    }
+  });
+
+  it("down 012–011: переводы контента и смена языка профиля убираются", async () => {
+    await migrate(testDb.url, "down", 2);
+    try {
+      const columns = await db.query("select table_name from information_schema.columns where column_name = 'translations'");
+      const check = await db.query("select 1 from pg_constraint where conname = 'user_profiles_locale_check'");
+
+      expect([columns.rowCount, check.rowCount]).toEqual([0, 0]);
+      expect(await privilege(`has_column_privilege('${APP_DB_ROLE}', 'user_profiles', 'locale', 'UPDATE')`)).toBe(false);
+      expect(await privilege(`has_column_privilege('${APP_DB_ROLE}', 'user_projects', 'status', 'SELECT')`)).toBe(true);
+    } finally {
+      await migrate(testDb.url, "up");
+    }
+  });
+
+  it("down 010: права на user_projects, submitted_code и задачи без урока убираются", async () => {
+    await migrate(testDb.url, "down", 3);
     try {
       const policies = await db.query("select 1 from pg_policies where tablename = 'user_projects'");
       const column = await db.query("select 1 from information_schema.columns where table_name = 'user_projects' and column_name = 'submitted_code'");
@@ -450,7 +477,7 @@ describe("откат миграций 010–003", () => {
   });
 
   it("down 010–009: запись hint_usage убирается, чтение (008) остаётся", async () => {
-    await migrate(testDb.url, "down", 2);
+    await migrate(testDb.url, "down", 4);
     try {
       const policies = await db.query<{ policyname: string }>("select policyname from pg_policies where tablename = 'hint_usage'");
 
@@ -463,7 +490,7 @@ describe("откат миграций 010–003", () => {
   });
 
   it("down 010–008: журнал XP удаляется, права на статистику, достижения и подсказки отзываются", async () => {
-    await migrate(testDb.url, "down", 3);
+    await migrate(testDb.url, "down", 5);
     try {
       const xpEvents = await db.query("select 1 from pg_class where relname = 'xp_events'");
       const policies = await db.query(
@@ -482,7 +509,7 @@ describe("откат миграций 010–003", () => {
   });
 
   it("down 010–007: запись result убирается, остальная запись попытки остаётся", async () => {
-    await migrate(testDb.url, "down", 4);
+    await migrate(testDb.url, "down", 6);
     try {
       expect(await privilege(`has_column_privilege('${APP_DB_ROLE}', 'submissions', 'result', 'INSERT')`)).toBe(false);
       expect(await privilege(`has_column_privilege('${APP_DB_ROLE}', 'submissions', 'answer', 'INSERT')`)).toBe(true);
@@ -492,7 +519,7 @@ describe("откат миграций 010–003", () => {
   });
 
   it("down 010–006: запись прогресса и чтение попыток убираются, права 004 и 005 остаются", async () => {
-    await migrate(testDb.url, "down", 5);
+    await migrate(testDb.url, "down", 7);
     try {
       const policies = await db.query<{ tablename: string; policyname: string }>(
         "select tablename, policyname from pg_policies where tablename in ('user_progress', 'submissions') order by 1, 2",
@@ -513,7 +540,7 @@ describe("откат миграций 010–003", () => {
   });
 
   it("down 010–005: политика и права на submissions удаляются, user_progress остаётся", async () => {
-    await migrate(testDb.url, "down", 6);
+    await migrate(testDb.url, "down", 8);
     try {
       const policies = await db.query("select 1 from pg_policies where tablename = 'submissions'");
 
@@ -526,7 +553,7 @@ describe("откат миграций 010–003", () => {
   });
 
   it("down 010–004: политика и права на user_progress удаляются, права 003 остаются", async () => {
-    await migrate(testDb.url, "down", 7);
+    await migrate(testDb.url, "down", 9);
     try {
       const policies = await db.query("select 1 from pg_policies where tablename = 'user_progress'");
 
@@ -539,7 +566,7 @@ describe("откат миграций 010–003", () => {
   });
 
   it("down 010–003 убирает политики, права и функцию, но оставляет роль; up возвращает всё", async () => {
-    await migrate(testDb.url, "down", 8);
+    await migrate(testDb.url, "down", 10);
     try {
       const policies = await db.query("select 1 from pg_policies where schemaname = 'public'");
       const grants = await db.query("select 1 from information_schema.role_table_grants where grantee = $1", [APP_DB_ROLE]);

@@ -1,6 +1,9 @@
 import type { ErrorRequestHandler } from "express";
+import { pick } from "../i18n/locale";
+import { MSG } from "../i18n/messages";
 import { logger } from "../plugins/logger";
 import { AppError } from "../utils/AppError";
+import { getLocale } from "./locale";
 
 /** Ошибки express.json() (body-parser) приходят с полем `type`. */
 function getBodyParserErrorType(err: unknown): string | undefined {
@@ -10,17 +13,19 @@ function getBodyParserErrorType(err: unknown): string | undefined {
   return undefined;
 }
 
+/** Сообщение ошибки — на языке запроса (`Accept-Language`, `middlewares/locale.ts`). */
 export const errorHandler: ErrorRequestHandler = (err, req, res, next) => {
   if (res.headersSent) {
     next(err);
     return;
   }
+  const locale = getLocale(req);
 
   if (err instanceof AppError) {
     res.status(err.status).json({
       error: {
         code: err.code,
-        message: err.message,
+        message: err.messageFor(locale),
         ...(err.details !== undefined && { details: err.details }),
       },
     });
@@ -29,11 +34,11 @@ export const errorHandler: ErrorRequestHandler = (err, req, res, next) => {
 
   const bodyErrorType = getBodyParserErrorType(err);
   if (bodyErrorType === "entity.parse.failed") {
-    res.status(400).json({ error: { code: "INVALID_JSON", message: "Тело запроса — некорректный JSON" } });
+    res.status(400).json({ error: { code: "INVALID_JSON", message: pick(MSG.invalidJson, locale) } });
     return;
   }
   if (bodyErrorType === "entity.too.large") {
-    res.status(413).json({ error: { code: "PAYLOAD_TOO_LARGE", message: "Тело запроса слишком большое" } });
+    res.status(413).json({ error: { code: "PAYLOAD_TOO_LARGE", message: pick(MSG.payloadTooLarge, locale) } });
     return;
   }
 
@@ -45,5 +50,5 @@ export const errorHandler: ErrorRequestHandler = (err, req, res, next) => {
     stack: err instanceof Error ? err.stack : undefined,
   });
 
-  res.status(500).json({ error: { code: "INTERNAL_ERROR", message: "Внутренняя ошибка сервера" } });
+  res.status(500).json({ error: { code: "INTERNAL_ERROR", message: pick(MSG.internal, locale) } });
 };

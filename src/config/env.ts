@@ -122,6 +122,11 @@ const seedEnvSchema = z.object({
     (value) => (value === "" ? undefined : value),
     z.string().min(8, { message: "от 8 символов" }).optional(),
   ),
+  // Пароль администратора admin@codequest.dev (роль admin, миграция 012). Не задан — не создаётся.
+  ADMIN_USER_PASSWORD: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.string().min(8, { message: "от 8 символов" }).optional(),
+  ),
 });
 
 export type SeedEnv = z.infer<typeof seedEnvSchema>;

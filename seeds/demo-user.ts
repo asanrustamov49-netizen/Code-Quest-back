@@ -3,6 +3,10 @@ import { DEFAULT_BCRYPT_ROUNDS, hashPassword, verifyPassword } from "../src/plug
 
 export const DEMO_USER_EMAIL = "demo@codequest.dev";
 export const DEMO_USER_NAME = "Демо-ученик";
+export const ADMIN_USER_EMAIL = "admin@codequest.dev";
+export const ADMIN_USER_NAME = "Администратор";
+
+type SeedAccount = { email: string; name: string; role: "student" | "admin" };
 
 export type DemoUserResult = "created" | "updated" | "unchanged";
 
@@ -13,15 +17,23 @@ export type DemoUserResult = "created" | "updated" | "unchanged";
  * - недостающие профиль/статистика досоздаются (on conflict do nothing).
  * Хеш — тем же bcrypt, что и при регистрации. Другие пользователи не затрагиваются.
  */
-export async function seedDemoUser(
-  db: Db,
-  password: string,
-  rounds: number = DEFAULT_BCRYPT_ROUNDS,
-): Promise<DemoUserResult> {
+export function seedDemoUser(db: Db, password: string, rounds: number = DEFAULT_BCRYPT_ROUNDS): Promise<DemoUserResult> {
+  return seedAccount(db, { email: DEMO_USER_EMAIL, name: DEMO_USER_NAME, role: "student" }, password, rounds);
+}
+
+/**
+ * Администратор для показа админки (миграция 012). Те же правила, что у демо-аккаунта, плюс
+ * роль: она ставится только здесь, владельцем БД, — через API роль не меняется.
+ */
+export function seedAdminUser(db: Db, password: string, rounds: number = DEFAULT_BCRYPT_ROUNDS): Promise<DemoUserResult> {
+  return seedAccount(db, { email: ADMIN_USER_EMAIL, name: ADMIN_USER_NAME, role: "admin" }, password, rounds);
+}
+
+async function seedAccount(db: Db, account: SeedAccount, password: string, rounds: number): Promise<DemoUserResult> {
   return db.withTransaction(async (client) => {
     const existing = await client.query<{ id: string; password_hash: string }>(
       "select id, password_hash from users where email = $1 for update",
-      [DEMO_USER_EMAIL],
+      [account.email],
     );
 
     let userId: string;
@@ -30,7 +42,7 @@ export async function seedDemoUser(
     if (!row) {
       const inserted = await client.query<{ id: string }>(
         "insert into users (email, password_hash, name) values ($1, $2, $3) returning id",
-        [DEMO_USER_EMAIL, await hashPassword(password, rounds), DEMO_USER_NAME],
+        [account.email, await hashPassword(password, rounds), account.name],
       );
       userId = inserted.rows[0]!.id;
       result = "created";
@@ -43,6 +55,8 @@ export async function seedDemoUser(
       result = "updated";
     }
 
+    // Роль — всегда как у аккаунта: демо-ученик не станет администратором и наоборот.
+    await client.query("update users set role = $2 where id = $1 and role <> $2", [userId, account.role]);
     await client.query("insert into user_profiles (user_id) values ($1) on conflict (user_id) do nothing", [userId]);
     await client.query("insert into user_stats (user_id) values ($1) on conflict (user_id) do nothing", [userId]);
     return result;
