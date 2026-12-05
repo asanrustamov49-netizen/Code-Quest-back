@@ -1,6 +1,7 @@
 import type { PoolClient } from "pg";
 import type { Db } from "../plugins/db";
 import type { Reward, Stats } from "../types/gamification";
+import type { Locale } from "../i18n/locale";
 import { grantAchievements } from "./achievements.service";
 
 export type GamificationService = ReturnType<typeof createGamificationService>;
@@ -67,6 +68,8 @@ export type RewardInput = {
   project?: { id: number; xpReward: number };
   /** Засчитать день в серию, даже если XP не начислен (верная попытка, в том числе повторная). */
   activity: boolean;
+  /** Язык названий и описаний новых достижений в ответе. */
+  locale: Locale;
 };
 
 const NO_REWARD: Reward = { xpAwarded: 0, levelUp: false, newAchievements: [] };
@@ -158,7 +161,7 @@ export async function applyReward(client: PoolClient, userId: string, now: Date,
   return {
     xpAwarded,
     levelUp: level > levelForXp(stats.xp),
-    newAchievements: await grantAchievements(client, userId, now, streak.current),
+    newAchievements: await grantAchievements(client, userId, now, streak.current, input.locale),
   };
 }
 

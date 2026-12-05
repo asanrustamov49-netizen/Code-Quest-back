@@ -170,7 +170,7 @@ describe("GET /auth/me", () => {
 
     expect(res.status).toBe(200);
     expect(res.body.data).toEqual({
-      user: { id: expect.any(String), email: VALID.email, name: VALID.name, createdAt: expect.any(String) },
+      user: { id: expect.any(String), email: VALID.email, name: VALID.name, createdAt: expect.any(String), role: "student" },
       profile: { avatar: null, locale: "ru", timezone: "Asia/Bishkek", dailyGoalXp: 30 },
       stats: { xp: 0, level: 1, streakCurrent: 0, streakBest: 0, lastActiveDate: null },
     });

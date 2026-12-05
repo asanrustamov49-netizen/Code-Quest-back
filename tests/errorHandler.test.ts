@@ -8,10 +8,10 @@ import { logger } from "../src/plugins/logger";
 function buildApp() {
   const app = express();
   app.get("/app-error", () => {
-    throw new AppError(400, "X", "m");
+    throw new AppError(400, "X", { ru: "m", ky: "m", en: "m" });
   });
   app.get("/app-error-details", () => {
-    throw new AppError(409, "EMAIL_TAKEN", "Email уже занят", { field: "email" });
+    throw new AppError(409, "EMAIL_TAKEN", { ru: "Email уже занят", ky: "Email бош эмес", en: "Email is taken" }, { field: "email" });
   });
   app.get("/crash", () => {
     throw new Error("secret internal detail");

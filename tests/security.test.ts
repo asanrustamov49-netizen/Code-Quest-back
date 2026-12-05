@@ -262,8 +262,10 @@ describe("RLS и права публичных ролей (эмуляция Supa
   it("откат 002 выключает RLS и удаляет индексы, повторный up снова защищает", async () => {
     await migrate(testDb.url, "up");
 
-    // 003–010 зависят от 002 (права и политики на таблицах с RLS) — откатываем все девять.
-    expect(await migrate(testDb.url, "down", 9)).toEqual([
+    // 003–012 зависят от 002 (права и политики на таблицах с RLS) — откатываем все одиннадцать.
+    expect(await migrate(testDb.url, "down", 11)).toEqual([
+      "012_admin_role",
+      "011_i18n",
       "010_projects_arena",
       "009_hint_usage_insert",
       "008_gamification",
@@ -289,6 +291,8 @@ describe("RLS и права публичных ролей (эмуляция Supa
       "008_gamification",
       "009_hint_usage_insert",
       "010_projects_arena",
+      "011_i18n",
+      "012_admin_role",
     ]);
     expect(await publicRoleGrants()).toEqual([]);
   });

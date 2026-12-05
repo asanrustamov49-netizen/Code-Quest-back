@@ -1,4 +1,7 @@
 import type { PoolClient } from "pg";
+import { trList, trText } from "../i18n/content";
+import { pick, type Locale, type Localized } from "../i18n/locale";
+import { MSG } from "../i18n/messages";
 import { describeAiError, type AiClient, type AiRequest } from "../plugins/ai";
 import type { Db } from "../plugins/db";
 import { logger } from "../plugins/logger";
@@ -13,14 +16,15 @@ import {
   buildChatPrompt,
   buildExplainPrompt,
   buildHintPrompt,
-  CHAT_SYSTEM_PROMPT,
-  EXPLAIN_SYSTEM_PROMPT,
+  chatSystemPrompt,
+  explainSystemPrompt,
   fallbackHint,
-  HINT_SYSTEM_PROMPT,
   hintLevel,
+  hintSystemPrompt,
   MENTOR_DISCLAIMER,
   type HintExercise,
 } from "./mentor.prompts";
+import { testNames } from "./exercises.service";
 
 export type MentorService = ReturnType<typeof createMentorService>;
 
@@ -33,36 +37,47 @@ type MentorExerciseRow = {
   options: { choices?: unknown; hints?: unknown } | null;
   tests: { name: string; call: string; expected: unknown; hidden?: boolean }[] | null;
   arena: boolean;
+  translations: unknown;
 };
+
+const EXERCISE_HINT: Localized = { ru: "Подсказка к заданию:", ky: "Тапшырма боюнча кеңеш:", en: "Hint for the exercise:" };
 
 type LessonContext = { title: string; contentMd: string };
 
-async function assertLessonOpen(client: PoolClient, userId: string, lessonId: number, notFoundMessage: string): Promise<void> {
+async function assertLessonOpen(client: PoolClient, userId: string, lessonId: number, notFoundMessage: Localized): Promise<void> {
   const access = await getLessonAccess(client, userId, lessonId);
   if (!access) throw new AppError(404, "NOT_FOUND", notFoundMessage);
   if (access.status === "locked") {
-    throw new AppError(403, "LESSON_LOCKED", "Урок пока закрыт: сначала пройдите предыдущий");
+    throw new AppError(403, "LESSON_LOCKED", MSG.lessonLocked);
   }
 }
 
 /** Задание для наставника: 404 / 403 по доступу к уроку, задача Code Arena → 403 MENTOR_DISABLED. */
 async function loadExercise(client: PoolClient, userId: string, exerciseId: number): Promise<MentorExerciseRow> {
   const { rows } = await client.query<MentorExerciseRow>(
-    "select lesson_id, type, prompt, starter_code, options, tests, arena from exercises where id = $1",
+    "select lesson_id, type, prompt, starter_code, options, tests, arena, translations from exercises where id = $1",
     [exerciseId],
   );
   const row = rows[0];
-  if (!row) throw new AppError(404, "NOT_FOUND", "Задание не найдено");
-  if (row.lesson_id !== null) await assertLessonOpen(client, userId, row.lesson_id, "Задание не найдено");
+  if (!row) throw new AppError(404, "NOT_FOUND", MSG.exerciseNotFound);
+  if (row.lesson_id !== null) await assertLessonOpen(client, userId, row.lesson_id, MSG.exerciseNotFound);
   if (row.arena) {
-    throw new AppError(403, "MENTOR_DISABLED", "В Code Arena подсказки AI-наставника недоступны — решите задачу самостоятельно");
+    throw new AppError(403, "MENTOR_DISABLED", MSG.mentorDisabled);
   }
   return row;
 }
 
-async function loadLesson(client: PoolClient, lessonId: number): Promise<LessonContext> {
-  const { rows } = await client.query<{ title: string; content_md: string }>("select title, content_md from lessons where id = $1", [lessonId]);
-  return { title: rows[0]!.title, contentMd: rows[0]!.content_md };
+/** Урок на языке запроса: его видят и модель, и офлайн-режим. */
+async function loadLesson(client: PoolClient, lessonId: number, locale: Locale): Promise<LessonContext> {
+  const { rows } = await client.query<{ title: string; content_md: string; translations: unknown }>(
+    "select title, content_md, translations from lessons where id = $1",
+    [lessonId],
+  );
+  const row = rows[0]!;
+  return {
+    title: trText(row.translations, locale, "title", row.title),
+    contentMd: trText(row.translations, locale, "contentMd", row.content_md),
+  };
 }
 
 /**
@@ -78,15 +93,24 @@ function stringArray(value: unknown): string[] | null {
   return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : null;
 }
 
-/** Задание для промпта: без ответа и скрытых тестов. */
-function toHintExercise(row: MentorExerciseRow): HintExercise {
+/** Задание для промпта на языке запроса: без ответа и скрытых тестов. */
+function toHintExercise(row: MentorExerciseRow, locale: Locale): HintExercise {
+  const choices = stringArray(row.options?.choices);
+  const tests = row.tests ?? [];
+  const names = testNames(tests, row.translations, locale);
   return {
     type: row.type,
-    prompt: row.prompt,
+    prompt: trText(row.translations, locale, "prompt", row.prompt),
     starterCode: row.starter_code,
-    choices: stringArray(row.options?.choices),
-    publicTests: (row.tests ?? []).filter((t) => !t.hidden).map((t) => ({ name: t.name, call: t.call, expected: t.expected })),
+    choices: choices ? trList(row.translations, locale, "choices", choices) : null,
+    publicTests: tests.flatMap((t, i) => (t.hidden ? [] : [{ name: names[i]!, call: t.call, expected: t.expected }])),
   };
+}
+
+/** Заранее написанные подсказки задания на языке запроса (`translations.<язык>.hints`, иначе русские). */
+function exerciseHints(row: MentorExerciseRow, locale: Locale): string[] | null {
+  const ru = stringArray(row.options?.hints);
+  return ru ? trList(row.translations, locale, "hints", ru) : null;
 }
 
 /**
@@ -116,7 +140,8 @@ export function createMentorService(db: Db, ai: AiClient | undefined) {
     return null;
   }
 
-  async function hint(userId: string, body: HintBody): Promise<HintResult> {
+  async function hint(userId: string, body: HintBody, locale: Locale): Promise<HintResult> {
+    const disclaimer = pick(MENTOR_DISCLAIMER, locale);
     // Транзакция: задание → доступ к уроку → не арена → запись подсказки → уровень.
     // Подсказка выдаётся всегда (AI или офлайн), поэтому запись до вызова AI безопасна.
     const { exercise, answer, level } = await db.withUserContext(userId, async (client) => {
@@ -129,27 +154,27 @@ export function createMentorService(db: Db, ai: AiClient | undefined) {
       return { exercise: row, answer: await loadAnswer(client, body.exerciseId), level: hintLevel(count.rows[0]?.n ?? 1) };
     });
 
-    const prompt = buildHintPrompt(toHintExercise(exercise), level, body.code, body.error);
-    const text = guard(await askAi({ system: HINT_SYSTEM_PROMPT, prompt }, "hint"), exercise, answer, "hint");
-    if (text !== null) return { hint: text, level, source: "ai", disclaimer: MENTOR_DISCLAIMER };
+    const prompt = buildHintPrompt(toHintExercise(exercise, locale), level, body.code, body.error);
+    const text = guard(await askAi({ system: hintSystemPrompt(locale), prompt }, "hint"), exercise, answer, "hint");
+    if (text !== null) return { hint: text, level, source: "ai", disclaimer };
 
     // Офлайн: что значит ошибка ученика + явные промахи в коде + подсказка уровня.
-    const hints = Array.isArray(exercise.options?.hints) ? exercise.options.hints : null;
     const parts = [
-      ...(body.error ? [explainError(body.error)].filter((t): t is string => t !== null) : []),
-      ...(body.code ? reviewCode(body.code) : []),
-      fallbackHint(exercise.type, hints, level),
+      ...(body.error ? [explainError(body.error, locale)].filter((t): t is string => t !== null) : []),
+      ...(body.code ? reviewCode(body.code, locale) : []),
+      fallbackHint(exercise.type, exerciseHints(exercise, locale), level, locale),
     ];
-    return { hint: parts.join("\n\n"), level, source: "fallback", disclaimer: MENTOR_DISCLAIMER };
+    return { hint: parts.join("\n\n"), level, source: "fallback", disclaimer };
   }
 
-  async function explain(userId: string, body: ExplainBody): Promise<ExplainResult> {
+  async function explain(userId: string, body: ExplainBody, locale: Locale): Promise<ExplainResult> {
+    const disclaimer = pick(MENTOR_DISCLAIMER, locale);
     let lesson: LessonContext | undefined;
     if (body.lessonId !== undefined) {
       const lessonId = body.lessonId;
       lesson = await db.withUserContext(userId, async (client) => {
-        await assertLessonOpen(client, userId, lessonId, "Урок не найден");
-        return loadLesson(client, lessonId);
+        await assertLessonOpen(client, userId, lessonId, MSG.lessonNotFound);
+        return loadLesson(client, lessonId, locale);
       });
     }
 
@@ -158,22 +183,23 @@ export function createMentorService(db: Db, ai: AiClient | undefined) {
       ...(body.topic === undefined ? {} : { topic: body.topic }),
       ...(body.code === undefined ? {} : { code: body.code }),
     });
-    const text = await askAi({ system: EXPLAIN_SYSTEM_PROMPT, prompt }, "explain");
-    if (text !== null) return { explanation: text, source: "ai", disclaimer: MENTOR_DISCLAIMER };
+    const text = await askAi({ system: explainSystemPrompt(locale), prompt }, "explain");
+    if (text !== null) return { explanation: text, source: "ai", disclaimer };
 
     const explanation = offlineAnswer({
       ...(lesson ? { lesson } : {}),
       ...(body.topic === undefined ? {} : { question: body.topic }),
       ...(body.code === undefined ? {} : { code: body.code }),
-    });
-    return { explanation, source: "fallback", disclaimer: MENTOR_DISCLAIMER };
+    }, locale);
+    return { explanation, source: "fallback", disclaimer };
   }
 
   /**
    * Диалог с наставником. Вопрос по заданию — это помощь с заданием: один раз записывается в
    * `hint_usage` (снимает бонус XP за решение без подсказок), уровень подсказок не повышает.
    */
-  async function chat(userId: string, body: ChatBody): Promise<ChatResult> {
+  async function chat(userId: string, body: ChatBody, locale: Locale): Promise<ChatResult> {
+    const disclaimer = pick(MENTOR_DISCLAIMER, locale);
     const context = await db.withUserContext(userId, async (client) => {
       if (body.exerciseId !== undefined) {
         const row = await loadExercise(client, userId, body.exerciseId);
@@ -182,12 +208,12 @@ export function createMentorService(db: Db, ai: AiClient | undefined) {
            select $1, $2 where not exists (select 1 from hint_usage where user_id = $1 and exercise_id = $2)`,
           [userId, body.exerciseId],
         );
-        const lesson = row.lesson_id === null ? undefined : await loadLesson(client, row.lesson_id);
+        const lesson = row.lesson_id === null ? undefined : await loadLesson(client, row.lesson_id, locale);
         return { exercise: row, answer: await loadAnswer(client, body.exerciseId), lesson };
       }
       if (body.lessonId !== undefined) {
-        await assertLessonOpen(client, userId, body.lessonId, "Урок не найден");
-        return { exercise: undefined, answer: null, lesson: await loadLesson(client, body.lessonId) };
+        await assertLessonOpen(client, userId, body.lessonId, MSG.lessonNotFound);
+        return { exercise: undefined, answer: null, lesson: await loadLesson(client, body.lessonId, locale) };
       }
       return { exercise: undefined, answer: null, lesson: undefined };
     });
@@ -195,23 +221,23 @@ export function createMentorService(db: Db, ai: AiClient | undefined) {
     const prompt = buildChatPrompt({
       message: body.message,
       ...(context.lesson ? { lesson: context.lesson } : {}),
-      ...(context.exercise ? { exercise: toHintExercise(context.exercise) } : {}),
+      ...(context.exercise ? { exercise: toHintExercise(context.exercise, locale) } : {}),
       ...(body.code === undefined ? {} : { code: body.code }),
     });
-    const aiReply = await askAi({ system: CHAT_SYSTEM_PROMPT, prompt, history: body.history }, "chat");
+    const aiReply = await askAi({ system: chatSystemPrompt(locale), prompt, history: body.history }, "chat");
     const text = context.exercise ? guard(aiReply, context.exercise, context.answer, "chat") : aiReply;
-    if (text !== null) return { reply: text, source: "ai", disclaimer: MENTOR_DISCLAIMER };
+    if (text !== null) return { reply: text, source: "ai", disclaimer };
 
     let reply = offlineAnswer({
       question: body.message,
       ...(context.lesson ? { lesson: context.lesson } : {}),
       ...(body.code === undefined ? {} : { code: body.code }),
-    });
+    }, locale);
     if (context.exercise) {
-      const hints = Array.isArray(context.exercise.options?.hints) ? context.exercise.options.hints : null;
-      reply += `\n\nПодсказка к заданию: ${fallbackHint(context.exercise.type, hints, 1)}`;
+      const hints = exerciseHints(context.exercise, locale);
+      reply += `\n\n${pick(EXERCISE_HINT, locale)} ${fallbackHint(context.exercise.type, hints, 1, locale)}`;
     }
-    return { reply, source: "fallback", disclaimer: MENTOR_DISCLAIMER };
+    return { reply, source: "fallback", disclaimer };
   }
 
   return { hint, explain, chat };

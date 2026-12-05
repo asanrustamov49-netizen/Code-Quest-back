@@ -1,11 +1,13 @@
 import type { Request, RequestHandler } from "express";
 import { rateLimit } from "express-rate-limit";
+import type { Localized } from "../i18n/locale";
+import { MSG } from "../i18n/messages";
 import { AppError } from "../utils/AppError";
 
 export type RateLimitOptions = {
   /** Ключ счётчика. По умолчанию — IP клиента. */
   key?: (req: Request) => string;
-  message?: string;
+  message?: Localized;
 };
 
 /**
@@ -23,7 +25,7 @@ export function createRateLimit(perMinute: number, options: RateLimitOptions = {
     legacyHeaders: false,
     ...(options.key ? { keyGenerator: options.key } : {}),
     handler: (_req, _res, next) => {
-      next(new AppError(429, "RATE_LIMITED", options.message ?? "Слишком много попыток. Повторите через минуту"));
+      next(new AppError(429, "RATE_LIMITED", options.message ?? MSG.rateLimited));
     },
   });
 }

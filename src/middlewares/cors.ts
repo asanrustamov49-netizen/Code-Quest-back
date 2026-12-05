@@ -15,7 +15,8 @@ export function createCors(allowedOrigins: readonly string[]): RequestHandler {
     origin: (origin, callback) => callback(null, origin !== undefined && allowed.has(origin)),
     credentials: false,
     methods: ["GET", "POST", "PATCH", "DELETE"],
-    allowedHeaders: ["Content-Type", "Authorization"],
+    // Accept-Language и так CORS-safelisted; в списке — на случай нестандартного значения.
+    allowedHeaders: ["Content-Type", "Authorization", "Accept-Language"],
     maxAge: 600,
     optionsSuccessStatus: 204,
   });

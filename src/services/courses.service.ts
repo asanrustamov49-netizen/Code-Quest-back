@@ -1,10 +1,20 @@
 import type { PoolClient } from "pg";
+import { trText } from "../i18n/content";
+import type { Locale } from "../i18n/locale";
 import type { Db } from "../plugins/db";
 import type { CourseDetail, CourseSummary, LessonStatus, ModuleMapItem } from "../types/courses";
 
 export type CoursesService = ReturnType<typeof createCoursesService>;
 
-type CourseRow = { id: number; slug: string; title: string; description: string; language: string; level: string };
+type CourseRow = {
+  id: number;
+  slug: string;
+  title: string;
+  description: string;
+  language: string;
+  level: string;
+  translations: unknown;
+};
 
 type LessonRow = {
   id: number;
@@ -18,12 +28,14 @@ type LessonRow = {
   module_title: string;
   module_description: string;
   module_position: number;
+  translations: unknown;
+  module_translations: unknown;
 };
 
 /** Урок в сквозном порядке курса: модули по position, внутри — уроки по position. */
 export type OrderedLesson = { id: number; prerequisiteLessonId: number | null };
 
-const COURSE_COLUMNS = "c.id, c.slug, c.title, c.description, c.language, c.level";
+const COURSE_COLUMNS = "c.id, c.slug, c.title, c.description, c.language, c.level, c.translations";
 
 /**
  * Статусы уроков курса. Урок открыт, если пройден его prerequisite, а без prerequisite —
@@ -46,12 +58,12 @@ function percent(done: number, total: number): number {
   return total === 0 ? 0 : Math.round((done / total) * 100);
 }
 
-function toSummary(row: CourseRow, lessonsCount: number, completedLessons: number): CourseSummary {
+function toSummary(row: CourseRow, lessonsCount: number, completedLessons: number, locale: Locale): CourseSummary {
   return {
     id: row.id,
     slug: row.slug,
-    title: row.title,
-    description: row.description,
+    title: trText(row.translations, locale, "title", row.title),
+    description: trText(row.translations, locale, "description", row.description),
     language: row.language,
     level: row.level,
     lessonsCount,
@@ -118,7 +130,7 @@ export function progressPercent(done: number, total: number): number {
 }
 
 export function createCoursesService(db: Db) {
-  async function listCourses(userId: string): Promise<CourseSummary[]> {
+  async function listCourses(userId: string, locale: Locale): Promise<CourseSummary[]> {
     return db.withUserContext(userId, async (client) => {
       const { rows } = await client.query<CourseRow & { lesson_ids: number[] }>(
         `select ${COURSE_COLUMNS},
@@ -131,12 +143,14 @@ export function createCoursesService(db: Db) {
           order by c.id`,
       );
       const completed = await completedLessonIds(client, userId);
-      return rows.map((row) => toSummary(row, row.lesson_ids.length, row.lesson_ids.filter((id) => completed.has(id)).length));
+      return rows.map((row) =>
+        toSummary(row, row.lesson_ids.length, row.lesson_ids.filter((id) => completed.has(id)).length, locale),
+      );
     });
   }
 
   /** Курс с картой уроков или `null`, если курса нет или он не опубликован. */
-  async function getCourse(userId: string, courseId: number): Promise<CourseDetail | null> {
+  async function getCourse(userId: string, courseId: number, locale: Locale): Promise<CourseDetail | null> {
     return db.withUserContext(userId, async (client) => {
       const course = await client.query<CourseRow>(`select ${COURSE_COLUMNS} from courses c where c.id = $1 and c.is_published`, [
         courseId,
@@ -146,9 +160,10 @@ export function createCoursesService(db: Db) {
 
       // Модули без уроков тоже попадают в карту (left join).
       const { rows: lessonRows } = await client.query<LessonRow & { id: number | null }>(
-        `select l.id, l.slug, l.title, l.position, l.xp_reward, l.prerequisite_lesson_id,
+        `select l.id, l.slug, l.title, l.position, l.xp_reward, l.prerequisite_lesson_id, l.translations,
                 m.id as module_id, m.slug as module_slug, m.title as module_title,
-                m.description as module_description, m.position as module_position
+                m.description as module_description, m.position as module_position,
+                m.translations as module_translations
            from modules m
            left join lessons l on l.module_id = m.id
           where m.course_id = $1
@@ -170,8 +185,8 @@ export function createCoursesService(db: Db) {
           current = {
             id: r.module_id,
             slug: r.module_slug,
-            title: r.module_title,
-            description: r.module_description,
+            title: trText(r.module_translations, locale, "title", r.module_title),
+            description: trText(r.module_translations, locale, "description", r.module_description),
             position: r.module_position,
             lessons: [],
           };
@@ -181,7 +196,7 @@ export function createCoursesService(db: Db) {
         current.lessons.push({
           id: r.id,
           slug: r.slug,
-          title: r.title,
+          title: trText(r.translations, locale, "title", r.title),
           position: r.position,
           xpReward: r.xp_reward,
           status: statuses.get(r.id)!,
@@ -189,7 +204,7 @@ export function createCoursesService(db: Db) {
       }
 
       const completedCount = lessons.filter((l) => completed.has(l.id)).length;
-      return { ...toSummary(row, lessons.length, completedCount), modules };
+      return { ...toSummary(row, lessons.length, completedCount, locale), modules };
     });
   }
 

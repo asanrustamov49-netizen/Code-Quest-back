@@ -1,7 +1,10 @@
+import { trText } from "../i18n/content";
+import type { Locale } from "../i18n/locale";
+import { MSG, reviewLocked } from "../i18n/messages";
 import type { Db } from "../plugins/db";
 import type { ArenaTask, ExerciseReview } from "../types/exercises";
 import { AppError } from "../utils/AppError";
-import { assertLessonOpen, EXERCISE_COLUMNS, toExercise, type ExerciseRow } from "./exercises.service";
+import { assertLessonOpen, EXERCISE_COLUMNS, testNames, toExercise, type ExerciseRow } from "./exercises.service";
 
 export type ArenaService = ReturnType<typeof createArenaService>;
 
@@ -25,7 +28,7 @@ function stringOrNull(value: unknown): string | null {
 
 export function createArenaService(db: Db) {
   /** Задачи Arena вне уроков — открыты всем, без прохождения курса. */
-  async function listArena(userId: string): Promise<ArenaTask[]> {
+  async function listArena(userId: string, locale: Locale): Promise<ArenaTask[]> {
     return db.withUserContext(userId, async (client) => {
       const { rows } = await client.query<ExerciseRow & Attempts>(
         `select ${EXERCISE_COLUMNS}, ${ATTEMPTS_SELECT}
@@ -35,7 +38,7 @@ export function createArenaService(db: Db) {
         [userId],
       );
       return rows.map((row) => ({
-        ...toExercise(row),
+        ...toExercise(row, locale),
         solved: row.solved,
         attempts: row.attempts,
         reviewAvailable: reviewAvailable(row),
@@ -44,26 +47,35 @@ export function createArenaService(db: Db) {
   }
 
   /** Эталон, объяснение и все тесты (включая скрытые) — только для Arena и только после решения / 3 попыток. */
-  async function getReview(userId: string, exerciseId: number): Promise<ExerciseReview> {
+  async function getReview(userId: string, exerciseId: number, locale: Locale): Promise<ExerciseReview> {
     return db.withUserContext(userId, async (client) => {
       const { rows } = await client.query<
-        { lesson_id: number | null; arena: boolean; answer: Record<string, unknown> | null; tests: ExerciseRow["tests"] } & Attempts
-      >(`select e.lesson_id, e.arena, e.answer, e.tests, ${ATTEMPTS_SELECT} from exercises e where e.id = $2`, [userId, exerciseId]);
+        {
+          lesson_id: number | null;
+          arena: boolean;
+          answer: Record<string, unknown> | null;
+          tests: ExerciseRow["tests"];
+          translations: unknown;
+        } & Attempts
+      >(`select e.lesson_id, e.arena, e.answer, e.tests, e.translations, ${ATTEMPTS_SELECT} from exercises e where e.id = $2`, [
+        userId,
+        exerciseId,
+      ]);
       const row = rows[0];
-      if (!row || !row.arena) throw new AppError(404, "NOT_FOUND", "Разбор есть только у задач Code Arena");
+      if (!row || !row.arena) throw new AppError(404, "NOT_FOUND", MSG.reviewArenaOnly);
       await assertLessonOpen(client, userId, row.lesson_id);
       if (!reviewAvailable(row)) {
-        throw new AppError(
-          403,
-          "REVIEW_LOCKED",
-          `Разбор откроется после решения задачи или ${REVIEW_AFTER_ATTEMPTS} попыток`,
-        );
+        throw new AppError(403, "REVIEW_LOCKED", reviewLocked(REVIEW_AFTER_ATTEMPTS));
       }
+      const tests = row.tests ?? [];
+      const names = testNames(tests, row.translations, locale);
+      const explanation = stringOrNull(row.answer?.explanation);
       return {
         exerciseId,
         solution: stringOrNull(row.answer?.solution),
-        explanation: stringOrNull(row.answer?.explanation),
-        tests: (row.tests ?? []).map((t) => ({ name: t.name, call: t.call, expected: t.expected, hidden: t.hidden === true })),
+        // Перевод разбора — в translations (поле explanation), русский — в answer.
+        explanation: explanation === null ? null : trText(row.translations, locale, "explanation", explanation),
+        tests: tests.map((t, i) => ({ name: names[i]!, call: t.call, expected: t.expected, hidden: t.hidden === true })),
       };
     });
   }

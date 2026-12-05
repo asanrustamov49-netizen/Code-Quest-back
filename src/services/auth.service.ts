@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import type { JwtExpiresIn } from "../config/env";
+import { MSG } from "../i18n/messages";
 import type { Db } from "../plugins/db";
 import { signAccessToken } from "../plugins/jwt";
 import { DEFAULT_BCRYPT_ROUNDS, hashPassword, MAX_PASSWORD_BYTES, passwordByteLength, verifyPassword } from "../plugins/password";
 import type { LoginInput, RegisterInput, UpdateMeInput } from "../schemas/auth.schema";
-import type { AuthResult, Me, PublicUser } from "../types/auth";
+import type { AuthResult, Me, PublicUser, UserRole } from "../types/auth";
 import { AppError } from "../utils/AppError";
 import { effectiveStreak, localDate, type Clock } from "./gamification.service";
 
@@ -29,7 +30,7 @@ function toPublicUser(row: UserRow): PublicUser {
 }
 
 function invalidCredentials(): AppError {
-  return new AppError(401, "INVALID_CREDENTIALS", "Неверный email или пароль");
+  return new AppError(401, "INVALID_CREDENTIALS", MSG.invalidCredentials);
 }
 
 export function createAuthService(db: Db, config: AuthServiceConfig, clock: Clock = () => new Date()) {
@@ -63,7 +64,7 @@ export function createAuthService(db: Db, config: AuthServiceConfig, clock: Cloc
       return issue(user);
     } catch (error) {
       if ((error as { code?: unknown }).code === UNIQUE_VIOLATION) {
-        throw new AppError(409, "EMAIL_TAKEN", "Пользователь с таким email уже зарегистрирован");
+        throw new AppError(409, "EMAIL_TAKEN", MSG.emailTaken);
       }
       throw error;
     }
@@ -99,6 +100,7 @@ export function createAuthService(db: Db, config: AuthServiceConfig, clock: Cloc
   async function getMe(userId: string): Promise<Me | null> {
     const { rows } = await db.withUserContext(userId, (client) => client.query<
       UserRow & {
+        role: UserRole;
         avatar: string | null;
         locale: string;
         timezone: string;
@@ -110,7 +112,7 @@ export function createAuthService(db: Db, config: AuthServiceConfig, clock: Cloc
         last_active_date: string | null;
       }
     >(
-      `select u.id, u.email, u.name, u.created_at,
+      `select u.id, u.email, u.name, u.created_at, u.role,
               p.avatar, p.locale, p.timezone, p.daily_goal_xp,
               s.xp, s.level, s.streak_current, s.streak_best,
               to_char(s.last_active_date, 'YYYY-MM-DD') as last_active_date
@@ -123,7 +125,7 @@ export function createAuthService(db: Db, config: AuthServiceConfig, clock: Cloc
     const row = rows[0];
     if (!row) return null;
     return {
-      user: toPublicUser(row),
+      user: { ...toPublicUser(row), role: row.role },
       profile: { avatar: row.avatar, locale: row.locale, timezone: row.timezone, dailyGoalXp: row.daily_goal_xp },
       stats: {
         xp: row.xp,
@@ -153,6 +155,7 @@ export function createAuthService(db: Db, config: AuthServiceConfig, clock: Cloc
       if (input.avatar !== undefined) add("avatar", input.avatar);
       if (input.timezone !== undefined) add("timezone", input.timezone);
       if (input.dailyGoalXp !== undefined) add("daily_goal_xp", input.dailyGoalXp);
+      if (input.locale !== undefined) add("locale", input.locale);
 
       const { rowCount } = await client.query(
         `update user_profiles set ${[...sets, "updated_at = now()"].join(", ")} where user_id = $1`,

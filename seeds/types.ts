@@ -104,3 +104,23 @@ export type ProjectSeed = {
   solution: string;
   xpReward: number;
 };
+
+/**
+ * Перевод контента на один язык (ky / en) — пишется в колонку `translations` (миграция 011).
+ * Только текст для ученика: код, ответы, `tests[].call` и `expected` не переводятся.
+ * Списки (`choices`, `tests`, `checklist`, `hints`) — той же длины и в том же порядке, что русские:
+ * на номерах держатся `answer.index`, отметки чек-листа и сопоставление имён тестов.
+ */
+export type ContentTranslation = {
+  courses: Record<string, { title: string; description: string }>;
+  modules: Record<string, { title: string; description: string }>;
+  lessons: Record<string, { title: string; contentMd: string }>;
+  /** Задания курса и задачи Arena. `tests` — имена всех тестов (и скрытых) по порядку. */
+  exercises: Record<string, { prompt: string; choices?: string[]; tests?: string[]; explanation?: string }>;
+  /** Подсказки без AI (seeds/hints.ts) по slug задания — три уровня. */
+  hints: Record<string, [string, string, string]>;
+  achievements: Record<string, { title: string; description: string }>;
+  projects: Record<string, { title: string; description: string; checklist: string[]; tests: string[] }>;
+};
+
+export type TranslatedLocale = "ky" | "en";

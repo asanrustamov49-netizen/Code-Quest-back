@@ -1,10 +1,11 @@
 import type { Request, RequestHandler } from "express";
 import { verifyAccessToken } from "../plugins/jwt";
 import type { AuthUser } from "../types/auth";
+import { MSG } from "../i18n/messages";
 import { AppError } from "../utils/AppError";
 
 function unauthorized(): AppError {
-  return new AppError(401, "UNAUTHORIZED", "Требуется авторизация");
+  return new AppError(401, "UNAUTHORIZED", MSG.unauthorized);
 }
 
 /**

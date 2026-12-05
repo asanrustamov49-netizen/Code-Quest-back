@@ -1,7 +1,7 @@
 import { parseSeedEnv } from "../src/config/env";
 import { checkDbConnection, createDb, describeDbError } from "../src/plugins/db";
 import { logger } from "../src/plugins/logger";
-import { DEMO_USER_EMAIL, seedDemoUser } from "./demo-user";
+import { ADMIN_USER_EMAIL, DEMO_USER_EMAIL, seedAdminUser, seedDemoUser } from "./demo-user";
 import { seedDatabase } from "./seedDatabase";
 
 /** CLI: `npm run seed`. Требует применённых миграций (`npm run migrate`). */
@@ -19,6 +19,13 @@ async function main(): Promise<void> {
       logger.info("Демо-аккаунт", { email: DEMO_USER_EMAIL, result: demo });
     } else {
       logger.info("Демо-аккаунт пропущен: DEMO_USER_PASSWORD не задан");
+    }
+
+    if (env.ADMIN_USER_PASSWORD) {
+      const admin = await seedAdminUser(db, env.ADMIN_USER_PASSWORD);
+      logger.info("Администратор", { email: ADMIN_USER_EMAIL, result: admin });
+    } else {
+      logger.info("Администратор пропущен: ADMIN_USER_PASSWORD не задан");
     }
   } finally {
     await db.close();

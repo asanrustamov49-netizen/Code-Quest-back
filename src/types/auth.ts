@@ -14,6 +14,8 @@ export type UserStats = {
   lastActiveDate: string | null;
 };
 
-export type Me = { user: PublicUser; profile: UserProfile; stats: UserStats };
+export type UserRole = "student" | "admin";
+/** `role` — только в `/auth/me` (миграция 012): по нему клиент показывает админку. */
+export type Me = { user: PublicUser & { role: UserRole }; profile: UserProfile; stats: UserStats };
 
 export type AuthResult = { token: string; user: PublicUser };

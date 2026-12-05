@@ -165,7 +165,7 @@ describe("POST /mentor/hint — с AI", () => {
     for (let i = 0; i < 4; i += 1) {
       const res = await hint(aiApi, user.token, { exerciseId: ids.code });
       expect(res.status).toBe(200);
-      expect(res.body.data).toEqual({ hint: "Подсказка от AI", level: expect.any(Number), source: "ai", disclaimer: MENTOR_DISCLAIMER });
+      expect(res.body.data).toEqual({ hint: "Подсказка от AI", level: expect.any(Number), source: "ai", disclaimer: MENTOR_DISCLAIMER.ru });
       levels.push(res.body.data.level);
     }
     expect(levels).toEqual([1, 2, 3, 3]);
@@ -211,7 +211,7 @@ describe("POST /mentor/hint — с AI", () => {
       fake = fakeAi(() => new Error("сеть"));
       const failed = await hint(aiApi, user.token, { exerciseId: ids.choice });
       expect(failed.status).toBe(200);
-      expect(failed.body.data).toEqual({ hint: CHOICE_HINTS[0], level: 1, source: "fallback", disclaimer: MENTOR_DISCLAIMER });
+      expect(failed.body.data).toEqual({ hint: CHOICE_HINTS[0], level: 1, source: "fallback", disclaimer: MENTOR_DISCLAIMER.ru });
       expect(spy).toHaveBeenCalled();
 
       fake = fakeAi(() => "   ");
@@ -272,13 +272,13 @@ describe("POST /mentor/hint — без AI (fallback)", () => {
     const texts: string[] = [];
     for (let i = 0; i < 4; i += 1) {
       const res = await hint(api, user.token, { exerciseId: ids.choice });
-      expect(res.body.data).toMatchObject({ source: "fallback", disclaimer: MENTOR_DISCLAIMER });
+      expect(res.body.data).toMatchObject({ source: "fallback", disclaimer: MENTOR_DISCLAIMER.ru });
       texts.push(res.body.data.hint);
     }
     expect(texts).toEqual([CHOICE_HINTS[0], CHOICE_HINTS[1], CHOICE_HINTS[2], CHOICE_HINTS[2]]);
 
     const generic = await hint(api, user.token, { exerciseId: ids.fill });
-    expect(generic.body.data).toEqual({ hint: fallbackHint("fill_blank", null, 1), level: 1, source: "fallback", disclaimer: MENTOR_DISCLAIMER });
+    expect(generic.body.data).toEqual({ hint: fallbackHint("fill_blank", null, 1), level: 1, source: "fallback", disclaimer: MENTOR_DISCLAIMER.ru });
     expect(generic.body.data.hint.length).toBeGreaterThan(10);
     expect(JSON.stringify(generic.body)).not.toMatch(/SECRET_/);
   });
@@ -364,7 +364,7 @@ describe("POST /mentor/explain", () => {
     const res = await explain(aiApi, user.token, { lessonId: ids.l1, topic: "что такое const", code: "const x = 1;" });
 
     expect(res.status).toBe(200);
-    expect(res.body.data).toEqual({ explanation: "Объяснение", source: "ai", disclaimer: MENTOR_DISCLAIMER });
+    expect(res.body.data).toEqual({ explanation: "Объяснение", source: "ai", disclaimer: MENTOR_DISCLAIMER.ru });
     const prompt = fake.calls[0]!.prompt;
     expect(prompt).toContain("Переменная — это коробка для значения.");
     expect(prompt).toContain("что такое const");
@@ -390,7 +390,7 @@ describe("POST /mentor/explain", () => {
     const off = await explain(api, user.token, { topic: "Как работает цикл for?" });
 
     expect(off.status).toBe(200);
-    expect(off.body.data).toMatchObject({ source: "fallback", disclaimer: MENTOR_DISCLAIMER });
+    expect(off.body.data).toMatchObject({ source: "fallback", disclaimer: MENTOR_DISCLAIMER.ru });
     expect(off.body.data.explanation).toMatch(/цикл/i);
   });
 
@@ -429,7 +429,7 @@ describe("POST /mentor/chat", () => {
     const res = await chat(aiApi, user.token, { message: "Почему тест не проходит?", history, exerciseId: ids.code, code: "function sum(a, b) { return a - b }" });
 
     expect(res.status).toBe(200);
-    expect(res.body.data).toEqual({ reply: "Ответ наставника", source: "ai", disclaimer: MENTOR_DISCLAIMER });
+    expect(res.body.data).toEqual({ reply: "Ответ наставника", source: "ai", disclaimer: MENTOR_DISCLAIMER.ru });
     const call = fake.calls[0]!;
     expect(call.history).toEqual(history);
     expect(call.prompt).toContain("Почему тест не проходит?");
@@ -469,7 +469,7 @@ describe("POST /mentor/chat", () => {
 
     for (const r of [error, lesson, topic, unknown]) {
       expect(r.status).toBe(200);
-      expect(r.body.data).toMatchObject({ source: "fallback", disclaimer: MENTOR_DISCLAIMER });
+      expect(r.body.data).toMatchObject({ source: "fallback", disclaimer: MENTOR_DISCLAIMER.ru });
       expect(r.body.data.reply.length).toBeGreaterThan(20);
     }
     expect(error.body.data.reply).toMatch(/undefined/);

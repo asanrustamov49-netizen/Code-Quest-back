@@ -1,4 +1,6 @@
 import type { PoolClient } from "pg";
+import type { Locale } from "../i18n/locale";
+import { MSG } from "../i18n/messages";
 import type { Db } from "../plugins/db";
 import type { LessonCompleteResult, Progress } from "../types/progress";
 import { AppError } from "../utils/AppError";
@@ -59,7 +61,7 @@ export function createProgressService(db: Db, clock: Clock) {
         courseId === undefined ? [] : [courseId],
       );
       const id = course.rows[0]?.id;
-      if (id === undefined) throw new AppError(404, "NOT_FOUND", "Курс не найден");
+      if (id === undefined) throw new AppError(404, "NOT_FOUND", MSG.courseNotFound);
 
       const lessons = await getCourseLessonStatuses(client, userId, id);
       const completed = lessons.filter((l) => l.status === "completed").map((l) => l.id);
@@ -90,17 +92,17 @@ export function createProgressService(db: Db, clock: Clock) {
    * Завершает урок без заданий. Идемпотентно: повторный вызов не меняет `completed_at` и не даёт XP
    * (XP урока — один раз, журнал xp_events).
    */
-  async function completeTheoryLesson(userId: string, lessonId: number): Promise<LessonCompleteResult> {
+  async function completeTheoryLesson(userId: string, lessonId: number, locale: Locale): Promise<LessonCompleteResult> {
     return db.withUserContext(userId, async (client) => {
       const access = await getLessonAccess(client, userId, lessonId);
-      if (!access) throw new AppError(404, "NOT_FOUND", "Урок не найден");
+      if (!access) throw new AppError(404, "NOT_FOUND", MSG.lessonNotFound);
       if (access.status === "locked") {
-        throw new AppError(403, "LESSON_LOCKED", "Урок пока закрыт: сначала пройдите предыдущий");
+        throw new AppError(403, "LESSON_LOCKED", MSG.lessonLocked);
       }
 
       const exercises = await client.query("select 1 from exercises where lesson_id = $1 limit 1", [lessonId]);
       if (exercises.rowCount) {
-        throw new AppError(409, "LESSON_HAS_EXERCISES", "Этот урок завершается решением его заданий");
+        throw new AppError(409, "LESSON_HAS_EXERCISES", MSG.lessonHasExercises);
       }
 
       await client.query(
@@ -114,6 +116,7 @@ export function createProgressService(db: Db, clock: Clock) {
       const reward = await applyReward(client, userId, clock(), {
         lesson: { id: lessonId, xpReward: lesson.rows[0]!.xp_reward },
         activity: false,
+        locale,
       });
 
       return { lessonId, status: "completed", nextLessonId: await nextLessonId(client, userId, access.courseId), ...reward };
